@@ -1,0 +1,2305 @@
+<script>
+// --- STATE MANAGEMENT ---
+const AppState = { user: null, currentAction: null, currentLocation: null, capturedImage: null };
+
+// --- TIME FORMATTING ---
+// --- SAFE TIME FORMATTING ---
+// --- CRASH-PROOF TIME FORMATTING ---
+function formatTime(val) {
+  if (val === undefined || val === null || val === "N/A" || val === "") return "0h 0m";
+  
+  // Decimal hours, either a number or numeric text from the sheet (e.g. 8.4 or "8.4")
+  if (typeof val === 'number' || (typeof val === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(val))) {
+    const n = Number(val);
+    let hrs = Math.floor(n);
+    let mins = Math.round((n - hrs) * 60);
+    if (mins === 60) { hrs += 1; mins = 0; }
+    return hrs + "h " + mins + "m";
+  }
+
+  // If it's a string like "08:30"
+  try {
+    const str = String(val);
+    if (str.includes(":")) {
+      const parts = str.split(":");
+      return parseInt(parts[0]) + "h " + (parts[1] ? parseInt(parts[1]) : 0) + "m";
+    }
+    return str; 
+  } catch (e) {
+    return "0h 0m";
+  }
+}
+
+function formatTimeWithAMPM(timeStr) {
+  if (!timeStr || timeStr === "N/A" || timeStr === "0:00:00" || timeStr === "") return "N/A";
+  try {
+    const str = String(timeStr);
+    if (!str.includes(":")) return str;
+    
+    const parts = str.split(":");
+    const date = new Date();
+    date.setHours(parseInt(parts[0]), parseInt(parts[1]), parseInt(parts[2] || 0));
+    return date.toLocaleString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+  } catch (e) {
+    return String(timeStr);
+  }
+}
+
+// --- CURRENCY FORMATTING ---
+function formatCurrency(amount) {
+  if (!amount || amount === "₹0" || amount === 0) return "₹0";
+  try {
+    const cleanAmount = typeof amount === 'string' ? parseFloat(amount.replace(/[^0-9.]/g, '')) : amount;
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 }).format(cleanAmount);
+  } catch (e) {
+    console.error("formatCurrency error: " + e.message + ", input: " + amount);
+    return amount.toString();
+  }
+}
+
+// --- INITIALIZATION ---
+// Fit the active data tab to the visible window so only its data area scrolls
+function sizePersonalPane() {
+  // A data tab fills exactly the content column (top of the tab to the bottom of the column),
+  // so the column itself never needs a scrollbar; only the table / cards inside scroll.
+  const host = document.getElementById('nav-tabContent');
+  document.querySelectorAll('.tab-pane.fit-pane').forEach(function(el) {
+    if (!el.classList.contains('active')) { el.style.height = ''; return; }
+    if (host) host.scrollTop = 0;
+    const top = el.getBoundingClientRect().top;
+    const bottom = host ? host.getBoundingClientRect().bottom : window.innerHeight;
+    el.style.height = Math.max(320, Math.floor(bottom - top)) + 'px';
+  });
+}
+window.addEventListener('resize', sizePersonalPane);
+document.addEventListener('shown.bs.tab', function() { sizePersonalPane(); closeNavMenu(); });
+
+// --- account card (avatar / name in the header) ---
+function closeUserCard() {
+  const c = document.getElementById('user-card'); if (c) c.classList.remove('open');
+  const b = document.getElementById('user-chip'); if (b) b.setAttribute('aria-expanded', 'false');
+}
+function toggleUserCard(e) {
+  if (e) e.stopPropagation();
+  const c = document.getElementById('user-card'), b = document.getElementById('user-chip');
+  if (c.classList.contains('open')) { closeUserCard(); return; }
+  if (c.parentNode !== document.body) document.body.appendChild(c);
+  c.classList.add('open');
+  const r = b.getBoundingClientRect();
+  c.style.top = (r.bottom + 8) + 'px';
+  c.style.left = Math.max(8, Math.min(r.right - c.offsetWidth, window.innerWidth - c.offsetWidth - 8)) + 'px';
+  b.setAttribute('aria-expanded', 'true');
+}
+document.addEventListener('click', function(e) {
+  const c = document.getElementById('user-card');
+  if (c && c.classList.contains('open') && !c.contains(e.target) && !e.target.closest('#user-chip')) closeUserCard();
+});
+document.addEventListener('keydown', function(e) { if (e.key === 'Escape') closeUserCard(); });
+window.addEventListener('resize', closeUserCard);
+document.addEventListener('shown.bs.tab', closeUserCard);
+
+// --- sidebar: desktop collapses to icons, mobile slides in as a drawer ---
+function isMobileNav() { return window.innerWidth < 768; }
+function toggleNavMenu(e) {
+  if (e) e.stopPropagation();
+  const btn = document.getElementById('nav-toggle');
+  if (isMobileNav()) {
+    const open = document.body.classList.toggle('nav-open');
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  } else {
+    const collapsed = document.body.classList.toggle('sidebar-collapsed');
+    try { localStorage.setItem('navCollapsed', collapsed ? '1' : '0'); } catch (x) {}
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    setTimeout(sizePersonalPane, 280);
+  }
+}
+function closeNavMenu() {
+  document.body.classList.remove('nav-open');
+  const b = document.getElementById('nav-toggle');
+  if (b && isMobileNav()) b.setAttribute('aria-expanded', 'false');
+}
+function syncHeaderHeight() {
+  const hd = document.querySelector('.app-header');
+  if (hd) document.documentElement.style.setProperty('--hdr', hd.offsetHeight + 'px');
+}
+window.addEventListener('resize', function() { syncHeaderHeight(); if (!isMobileNav()) document.body.classList.remove('nav-open'); });
+document.addEventListener('DOMContentLoaded', function() {
+  try { if (localStorage.getItem('navCollapsed') === '1') document.body.classList.add('sidebar-collapsed'); } catch (x) {}
+  syncHeaderHeight();
+});
+
+document.addEventListener("DOMContentLoaded", function() {
+  const saved = remGet();
+  if (saved) { document.getElementById("employeeId").value = saved; document.getElementById("lg-remember").checked = true; }
+  const loggedInUser = sessionStorage.getItem("attendanceUser");
+  if (loggedInUser) {
+    AppState.user = JSON.parse(loggedInUser);
+    showMainApp();
+  }
+});
+
+function showLoader(text) {
+  const loader = document.getElementById('loader');
+  const loaderText = document.getElementById('loader-text');
+  if (loaderText) loaderText.innerText = text || 'Loading...';
+  if (loader) loader.classList.remove('d-none');
+}
+
+function hideLoader() {
+  const loader = document.getElementById('loader');
+  if (loader) loader.classList.add('d-none');
+}
+
+// --- "Remember my ID": browser storage first, a cookie as backup (the app runs inside Google's frame, which some browsers restrict) ---
+function remGet() {
+  try { const v = localStorage.getItem('savedEmpId'); if (v) return v; } catch (x) {}
+  const m = document.cookie.match(/(?:^|;\s*)savedEmpId=([^;]*)/);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+function remSet(id) {
+  let ok = false;
+  try { if (id) localStorage.setItem('savedEmpId', id); else localStorage.removeItem('savedEmpId'); ok = true; } catch (x) {}
+  try {
+    document.cookie = 'savedEmpId=' + (id ? encodeURIComponent(id) : '') + '; path=/; max-age=' + (id ? 31536000 : 0) + '; SameSite=None; Secure';
+    if (id && document.cookie.indexOf('savedEmpId=') >= 0) ok = true;
+  } catch (x) {}
+  return ok;
+}
+function onRememberToggle(cb) {
+  const note = document.getElementById('lg-remember-note');
+  if (!cb.checked) { remSet(''); note.classList.add('d-none'); return; }
+  const id = document.getElementById('employeeId').value.trim() || '(test)';
+  const ok = remSet(id) && remGet() === id;
+  if (id === '(test)') remSet('');
+  note.classList.toggle('d-none', ok);
+}
+
+// --- AUTHENTICATION FLOW ---
+function handleLogin() {
+  const employeeId = document.getElementById("employeeId").value.trim();
+  const password = document.getElementById("password").value;
+  if (!employeeId || !password) { 
+    showLoginError("Please enter both ID and Password."); 
+    return; 
+  }
+  if (document.getElementById("lg-remember").checked) remSet(employeeId); else remSet('');
+  clearLoginError();
+  showLoader("Signing you in...");
+  google.script.run.withSuccessHandler(onLoginSuccess).withFailureHandler(onLoginFailure).login(employeeId, password);
+}
+
+function onLoginSuccess(user) {
+  hideLoader();
+  if (user.status === "success") {
+    AppState.user = user;
+    sessionStorage.setItem("attendanceUser", JSON.stringify(user));
+    showMainApp();
+  } else { 
+    showLoginError(user.message); 
+  }
+}
+
+function onLoginFailure(error) { 
+  hideLoader(); 
+  showLoginError(error.message); 
+}
+
+function handleLogout() {
+  if (AppState.user) google.script.run.logClientEvent(AppState.user.employeeId, 'Account', 'Logout', 'Logged out');
+  AppState.user = null;
+  sessionStorage.removeItem("attendanceUser");
+  // Assuming you have distinct views for login and the main app
+  document.getElementById("main-app-view").classList.add("d-none");
+  document.getElementById("login-view").classList.remove("d-none");
+}
+
+function clearLoginError() {
+  const e = document.getElementById("login-error");
+  if (e) e.classList.add("d-none");
+}
+function toggleLoginPass() {
+  const inp = document.getElementById("password"), ic = document.querySelector("#lg-eye i");
+  const show = inp.type === "password";
+  inp.type = show ? "text" : "password";
+  ic.className = show ? "bi bi-eye-slash" : "bi bi-eye";
+}
+function loginCapsCheck(e) {
+  const on = !!(e.getModifierState && e.getModifierState("CapsLock"));
+  document.getElementById("lg-caps").classList.toggle("d-none", !on);
+}
+function showLoginError(message) { 
+  const errorDiv = document.getElementById("login-error"); 
+  if(errorDiv) {
+    errorDiv.innerText = message; 
+    errorDiv.classList.remove("d-none"); 
+    errorDiv.classList.remove("shake"); void errorDiv.offsetWidth; errorDiv.classList.add("shake");
+  } else {
+    alert(message);
+  }
+}
+
+// CORRECTED VERSION
+function showMainApp() {
+  document.getElementById("login-view").classList.add("d-none");
+  document.getElementById("main-app-view").classList.remove("d-none");
+  document.getElementById("user-greeting").innerText = AppState.user.name;
+  document.getElementById("user-role").innerText = AppState.user.role || '';
+  document.getElementById("user-avatar").innerText = String(AppState.user.name || '?').trim().charAt(0);
+  document.getElementById("uc-avatar").innerText = String(AppState.user.name || '?').trim().charAt(0);
+  document.getElementById("uc-name").innerText = AppState.user.name || '';
+  document.getElementById("uc-meta").innerText = (AppState.user.role || '') + ' • ID ' + (AppState.user.employeeId || '');
+  animateWelcome(AppState.user.name);
+  syncHeaderHeight();
+  sizePersonalPane();
+  
+  if (AppState.user.role === "Admin") {
+    document.getElementById("nav-admin-tab").classList.remove("d-none");
+    document.getElementById("nav-salary-tab").classList.remove("d-none");
+    document.getElementById("nav-leave-tab").classList.remove("d-none");
+    document.getElementById("nav-leave-approval-tab").classList.remove("d-none");
+    document.getElementById("nav-overtime-tab").classList.remove("d-none");
+    document.getElementById("nav-activity-tab").classList.remove("d-none");
+    document.getElementById("nav-dash-tab").classList.remove("d-none");
+    document.getElementById("nav-emp-tab").classList.remove("d-none");
+    document.querySelectorAll("#nav-tab .nav-group.admin-only").forEach(function(g) { g.classList.remove("d-none"); });
+  } 
+  
+  // FIX: Call this function for ALL users, not just Admins.
+  // The function itself knows how to handle both roles.
+  ensureGrids(); // builds the filter bars (admin employee dropdown lives in one)
+  populateEmployeeFilter(); 
+  
+  updatePunchButtonState();
+}
+
+// Animated "Welcome <name>" on the Punch page: letters pop in one by one
+function animateWelcome(name) {
+  const el = document.getElementById('welcome-name');
+  if (!el) return;
+  el.setAttribute('aria-label', name);
+  el.innerHTML = '';
+  String(name || '').split('').forEach(function(c, i) {
+    const s = document.createElement('span');
+    if (c === ' ') { s.className = 'sp'; } else { s.className = 'ch'; s.textContent = c; s.style.animationDelay = (i * 0.12) + 's'; s.style.color = 'hsl(' + Math.min(330, 200 + i * 14) + ',80%,52%)'; }
+    el.appendChild(s);
+  });
+}
+
+function populateEmployeeFilter() {
+  google.script.run.withSuccessHandler(function(employees) {
+    const adminEmployeeFilter = document.getElementById('admin-employee-filter');
+    const overtimeEmployeeSelect = document.getElementById('overtime-employee');
+    const salaryEmployeeFilter = document.getElementById('salary-employee');
+    
+    adminEmployeeFilter.innerHTML = '<option value="">All Employees</option>';
+    overtimeEmployeeSelect.innerHTML = '<option value="">Select Employee</option>';
+    salaryEmployeeFilter.innerHTML = '<option value="">Select Employee</option>';
+    let regEmpOptions = '';
+    employees.forEach(function(emp) {
+      const option = '<option value="' + emp.employeeId + '">' + emp.name + ' (' + emp.employeeId + ')</option>';
+      adminEmployeeFilter.innerHTML += option;
+      overtimeEmployeeSelect.innerHTML += option;
+      salaryEmployeeFilter.innerHTML += option;
+      regEmpOptions += option;
+    });
+    dashSetEmployees(employees);
+    const regEmp = document.getElementById('reg-employee');
+    if (regEmp) regEmp.innerHTML = '<option value="">Select Employee</option>' + regEmpOptions;
+
+    if (AppState.user.role !== "Admin") {
+      overtimeEmployeeSelect.classList.add('d-none');
+      document.getElementById('overtime-employee-text').innerText = AppState.user.name + ' (' + AppState.user.employeeId + ')';
+      document.getElementById('overtime-employee-id').value = AppState.user.employeeId;
+      document.getElementById('overtime-approved-container').classList.add('d-none');
+      salaryEmployeeFilter.value = AppState.user.employeeId;
+      salaryEmployeeFilter.disabled = true;
+    } else {
+      overtimeEmployeeSelect.classList.remove('d-none');
+      document.getElementById('overtime-employee-text').innerText = '';
+      document.getElementById('overtime-employee-id').value = '';
+      document.getElementById('overtime-approved-container').classList.remove('d-none');
+    }
+  }).withFailureHandler(function(error) {
+    console.error("populateEmployeeFilter error: " + error.message);
+  }).getEmployeeList();
+}
+
+// --- PUNCH BUTTON STATE LOGIC ---
+function updatePunchButtonState() {
+  showLoader("Checking your status...");
+
+  const inBtn = document.getElementById('punch-in-btn');
+  const outBtn = document.getElementById('punch-out-btn');
+  inBtn.disabled = true;
+  outBtn.disabled = true;
+
+  google.script.run.withSuccessHandler(function(lastAction) {
+    hideLoader();
+    const punchInBtn = document.getElementById('punch-in-btn');
+    const punchOutBtn = document.getElementById('punch-out-btn');
+    
+    if (lastAction === "In") {
+      punchInBtn.disabled = true;
+      punchOutBtn.disabled = false;
+    } else if (lastAction === "Completed") {
+      punchInBtn.disabled = true;
+      punchOutBtn.disabled = true;
+    } else {
+      punchInBtn.disabled = false;
+      punchOutBtn.disabled = true;
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    document.getElementById('punch-in-btn').disabled = true;
+    document.getElementById('punch-out-btn').disabled = true;
+    console.error("updatePunchButtonState error: " + error.message);
+  }).getTodaysLastAction(AppState.user.employeeId);
+}
+
+// --- PUNCH IN/OUT FLOW ---
+function initiatePunch(action) {
+  AppState.currentAction = action;
+  // Apps Script blocks camera access in its own frame, so the camera runs in a popup page (GitHub Pages).
+  // The popup must be opened right here, inside the click, or browsers will block it.
+  AppState.popupBlocked = !openCameraPopup(''); // if blocked we continue and offer the file/camera-app fallback
+  showLoader("Getting your location...");
+  if (!navigator.geolocation) { 
+    alert("Geolocation is not supported."); 
+    closeCameraPopup();
+    hideLoader(); 
+    return; 
+  }
+
+  navigator.geolocation.getCurrentPosition(
+    function(position) {
+      AppState.currentLocation = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+      verifyGeofenceAndProceed();
+    },
+    function() { 
+      alert("Unable to retrieve your location."); 
+      closeCameraPopup();
+      hideLoader(); 
+    },
+    { enableHighAccuracy: true }
+  );
+}
+
+function verifyGeofenceAndProceed() {
+  showLoader("Verifying your location...");
+  google.script.run.withSuccessHandler(function(geoStatus) {
+    hideLoader();
+    if (geoStatus && geoStatus.status === 'In Range') {
+      openCameraModal();
+    } else {
+      closeCameraPopup();
+      showGeofenceAlert("You are out of range. Punching is disabled.<br><small>(" + (geoStatus ? geoStatus.status : 'Unknown error') + ")</small>");
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("verifyGeofenceAndProceed error: " + error.message);
+    closeCameraPopup();
+    showGeofenceAlert("Geofence verification failed: " + error.message);
+  }).checkGeofence(AppState.user.employeeId, AppState.currentLocation.latitude, AppState.currentLocation.longitude);
+}
+
+function showGeofenceAlert(message) {
+  document.getElementById('geo-alert-message').innerHTML = message;
+  const alertModal = new bootstrap.Modal(document.getElementById('geo-alert-modal'));
+  alertModal.show();
+}
+
+// --- CAMERA FLOW (camera page hosted on GitHub Pages, opened in a popup) ---
+// Repo: https://github.com/pankajkannavedia-dtable/kothari-camera-bridge
+const CAMERA_URL = 'https://pankajkannavedia-dtable.github.io/kothari-camera-bridge/';
+const CAMERA_ORIGIN = 'https://pankajkannavedia-dtable.github.io';
+var camWatch = null;
+
+function openCameraPopup(url) {
+  let w = null;
+  try { w = window.open(url || 'about:blank', 'kothariCamera', 'width=520,height=720,left=120,top=60'); } catch (e) { w = null; }
+  if (!w) { return false; }
+  AppState.camWin = w;
+  if (!url) {
+    try { w.document.write('<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;display:grid;place-items:center;height:100vh;margin:0">Checking your location&hellip;</body>'); } catch (e) {}
+  }
+  try { w.focus(); } catch (e) {}
+  return true;
+}
+
+function closeCameraPopup() {
+  if (camWatch) { clearInterval(camWatch); camWatch = null; }
+  try { if (AppState.camWin && !AppState.camWin.closed) AppState.camWin.close(); } catch (e) {}
+  AppState.camWin = null;
+}
+
+function setCameraWaiting(text, showRetake) {
+  document.getElementById('camera-view').classList.remove('d-none');
+  document.getElementById('image-preview-view').classList.add('d-none');
+  document.getElementById('camera-wait-text').textContent = text;
+  document.getElementById('remove-btn').classList.toggle('d-none', !showRetake);
+  document.getElementById('submit-punch-btn').classList.add('d-none');
+}
+
+function openCameraModal() {
+  resetCameraModal();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('cameraModal')).show();
+  setCameraWaiting('Take your photo in the camera window that just opened\u2026', false);
+  // point the already-open popup at the camera page (or open it if it was closed)
+  try {
+    if (AppState.camWin && !AppState.camWin.closed) { AppState.camWin.location.href = CAMERA_URL; AppState.camWin.focus(); }
+    else if (!openCameraPopup(CAMERA_URL)) { throw new Error('popup blocked'); }
+  } catch (e) {
+    console.error('openCameraModal: ' + e.message);
+    setCameraWaiting('The camera window could not be opened. Use the button below to take or choose a photo.', true);
+    return;
+  }
+  if (camWatch) clearInterval(camWatch);
+  camWatch = setInterval(function() {
+    if (AppState.capturedImage) { clearInterval(camWatch); camWatch = null; return; }
+    if (!AppState.camWin || AppState.camWin.closed) {
+      clearInterval(camWatch); camWatch = null;
+      setCameraWaiting('The camera window was closed without a photo.', true);
+    }
+  }, 800);
+}
+
+function acceptPhoto(dataUrl) {
+  AppState.capturedImage = dataUrl;
+  closeCameraPopup();
+  document.getElementById('photo-preview').src = dataUrl;
+  document.getElementById('camera-view').classList.add('d-none');
+  document.getElementById('image-preview-view').classList.remove('d-none');
+  document.getElementById('remove-btn').classList.remove('d-none');
+  document.getElementById('submit-punch-btn').classList.remove('d-none');
+}
+
+// Fallback: device camera app / file system (works even when the popup camera is not possible)
+function pickPhotoFromDevice() {
+  const inp = document.getElementById('photo-file');
+  inp.value = '';
+  inp.click();
+}
+function onPhotoFilePicked(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  if (!/^image\//.test(f.type)) { alert('Please choose an image file.'); return; }
+  showLoader('Preparing photo...');
+  const img = new Image();
+  const url = URL.createObjectURL(f);
+  img.onload = function() {
+    const scale = Math.min(1, 960 / img.width);
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    hideLoader();
+    acceptPhoto(c.toDataURL('image/jpeg', 0.8));
+  };
+  img.onerror = function() { URL.revokeObjectURL(url); hideLoader(); alert('Could not read that image. Please try another photo.'); };
+  img.src = url;
+}
+
+// photo arrives from the camera page
+window.addEventListener('message', function(e) {
+  if (e.origin !== CAMERA_ORIGIN || !e.data || typeof e.data !== 'object') return;
+  if (e.data.type === 'kothari-camera-photo' && typeof e.data.dataUrl === 'string' && e.data.dataUrl.indexOf('data:image/jpeg;base64,') === 0) {
+    acceptPhoto(e.data.dataUrl);
+  } else if (e.data.type === 'kothari-camera-cancel') {
+    closeCameraPopup();
+    setCameraWaiting('Photo cancelled.', true);
+  }
+});
+
+function retakePhoto() { 
+  resetCameraModal(); 
+  AppState.camWin = null; // Retake is a click, so a fresh popup is allowed
+  openCameraModal(); 
+}
+
+function submitPunch() {
+  if (!AppState.capturedImage) { 
+    alert("Please capture an image."); 
+    return; 
+  }
+  const modal = bootstrap.Modal.getInstance(document.getElementById('cameraModal'));
+  modal.hide();
+  
+  // FIX: Shift focus after hide to avoid aria-hidden warning
+  setTimeout(() => {
+    document.getElementById('punch-in-btn').focus();
+  }, 300);
+  
+  showLoader("Submitting attendance...");
+  const data = { 
+    employeeId: AppState.user.employeeId, 
+    name: AppState.user.name, 
+    action: AppState.currentAction, 
+    latitude: AppState.currentLocation.latitude, 
+    longitude: AppState.currentLocation.longitude, 
+    imageBase64: AppState.capturedImage 
+  };
+  google.script.run.withSuccessHandler(function(response) {
+    hideLoader();
+    const result = JSON.parse(response);
+    alert(result.message);
+    updatePunchButtonState();  // Refresh button state immediately
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("submitPunch error: " + error.message);
+    alert("Submission failed: " + error.message);
+  }).punchInOut(data);
+}
+function stopCamera() { closeCameraPopup(); }
+
+function resetCameraModal() { 
+  document.getElementById('camera-view').classList.remove('d-none'); 
+  document.getElementById('image-preview-view').classList.add('d-none'); 
+  document.getElementById('remove-btn').classList.add('d-none'); 
+  document.getElementById('submit-punch-btn').classList.add('d-none'); 
+  AppState.capturedImage = null; 
+}
+
+
+// =====================================================================
+// GENERIC GRID ENGINE: global search + filters + sorting + pagination
+// =====================================================================
+const Grids = {};
+function esc(v) {
+  return String(v === undefined || v === null ? '' : v).replace(/[&<>"']/g, function(c) {
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+function ymd(d) { // local yyyy-mm-dd
+  const p = function(n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+/**
+ * cfg: {
+ *  id, toolbarEl, pagerEl, bodyEl, colspan, emptyText,
+ *  tableEl (optional, enables clickable header sorting),
+ *  columns: [{ key, sortVal(row) }]   // index matches <th>; omit key to disable sort
+ *  rowHtml(row), searchText(row),
+ *  dateOf(row) -> 'yyyy-mm-dd' | null  (adds client-side date range filter),
+ *  selects: [{ label, value(row) }]    (dropdown filters built from the data),
+ *  sorts: [{ label, key, dir }]        (sort dropdown),
+ *  defaultSort: { key, dir }
+ * }
+ */
+function createGrid(cfg) {
+  const g = { cfg: cfg, data: [], view: [], page: 1, pageSize: 10, q: '', from: '', to: '',
+              sel: {}, sort: cfg.defaultSort ? { key: cfg.defaultSort.key, dir: cfg.defaultSort.dir } : null };
+  Grids[cfg.id] = g;
+  const tb = document.getElementById(cfg.toolbarEl);
+  let h = '<div class="row g-2 align-items-end grid-toolbar mb-3">';
+  if (cfg.extraHtml) h += cfg.extraHtml;
+  h += '<div class="col-12 col-md-4 grid-search"><label class="form-label small mb-1">Search</label>' +
+       '<div class="input-group"><span class="input-group-text"><i class="bi bi-search"></i></span>' +
+       '<input type="search" class="form-control" id="' + cfg.id + '-q" placeholder="Search anything..."></div></div>';
+  if (cfg.dateOf) {
+    h += '<div class="col-6 col-md-2"><label class="form-label small mb-1">From</label><input type="date" class="form-control" id="' + cfg.id + '-from"></div>' +
+         '<div class="col-6 col-md-2"><label class="form-label small mb-1">To</label><input type="date" class="form-control" id="' + cfg.id + '-to"></div>';
+  }
+  (cfg.selects || []).forEach(function(s, i) {
+    h += '<div class="col-6 col-md-2"><label class="form-label small mb-1">' + esc(s.label) + '</label>' +
+         '<select class="form-select" id="' + cfg.id + '-sel' + i + '"><option value="">All</option></select></div>';
+  });
+  if (cfg.sorts && cfg.sorts.length) {
+    h += '<div class="col-6 col-md-2"><label class="form-label small mb-1">Sort by</label><select class="form-select" id="' + cfg.id + '-sort">';
+    cfg.sorts.forEach(function(s, i) { h += '<option value="' + i + '">' + esc(s.label) + '</option>'; });
+    h += '</select></div>';
+  }
+  h += '<div class="col-6 col-md-2"><label class="form-label small mb-1">Rows per page</label>' +
+       '<select class="form-select" id="' + cfg.id + '-size"><option>10</option><option>25</option><option>50</option><option>100</option></select></div>';
+  h += '<div class="col-auto"><button class="btn btn-outline-secondary" id="' + cfg.id + '-clear" title="Clear filters"><i class="bi bi-x-circle"></i> Clear</button></div>';
+  h += '</div>';
+  const pane = tb.closest('.tab-pane');
+  const h4 = pane ? pane.querySelector(':scope > h4') : null;
+  tb.innerHTML = '<div class="filter-head"><div class="grid-title">' + esc(h4 ? h4.textContent : '') + '</div>' +
+    '<button type="button" class="btn btn-sm btn-outline-secondary" id="' + cfg.id + '-toggle" aria-expanded="true" aria-controls="' + cfg.id + '-filters">' +
+    '<i class="bi bi-funnel"></i> <span>Hide filters</span></button></div>' +
+    '<div class="filter-box" id="' + cfg.id + '-filters">' + h + '</div>';
+  document.getElementById(cfg.id + '-toggle').addEventListener('click', function() {
+    const box = document.getElementById(cfg.id + '-filters');
+    const hidden = box.classList.toggle('d-none');
+    this.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+    this.querySelector('span').textContent = hidden ? 'Show filters' : 'Hide filters';
+    this.querySelector('i').className = hidden ? 'bi bi-funnel-fill' : 'bi bi-funnel';
+  });
+
+  let timer = null;
+  document.getElementById(cfg.id + '-q').addEventListener('input', function(e) {
+    clearTimeout(timer);
+    timer = setTimeout(function() { g.q = e.target.value; g.page = 1; gridApply(g); }, 200);
+  });
+  if (cfg.dateOf) {
+    document.getElementById(cfg.id + '-from').addEventListener('change', function(e) { g.from = e.target.value; g.page = 1; gridApply(g); });
+    document.getElementById(cfg.id + '-to').addEventListener('change', function(e) { g.to = e.target.value; g.page = 1; gridApply(g); });
+  }
+  (cfg.selects || []).forEach(function(s, i) {
+    document.getElementById(cfg.id + '-sel' + i).addEventListener('change', function(e) { g.sel[i] = e.target.value; g.page = 1; gridApply(g); });
+  });
+  if (cfg.sorts && cfg.sorts.length) {
+    document.getElementById(cfg.id + '-sort').addEventListener('change', function(e) {
+      const s = cfg.sorts[parseInt(e.target.value, 10)];
+      g.sort = { key: s.key, dir: s.dir }; g.page = 1; gridApply(g);
+    });
+  }
+  document.getElementById(cfg.id + '-size').addEventListener('change', function(e) { g.pageSize = parseInt(e.target.value, 10); g.page = 1; gridApply(g); });
+  document.getElementById(cfg.id + '-clear').addEventListener('click', function() {
+    g.q = ''; g.from = ''; g.to = ''; g.sel = {}; g.page = 1;
+    document.getElementById(cfg.id + '-q').value = '';
+    if (cfg.dateOf) { document.getElementById(cfg.id + '-from').value = ''; document.getElementById(cfg.id + '-to').value = ''; }
+    (cfg.selects || []).forEach(function(s, i) { document.getElementById(cfg.id + '-sel' + i).value = ''; });
+    gridApply(g);
+  });
+
+  if (cfg.tableEl) {
+    const ths = document.querySelectorAll('#' + cfg.tableEl + ' thead th');
+    ths.forEach(function(th, i) {
+      const col = cfg.columns && cfg.columns[i];
+      if (!col || !col.key) return;
+      th.style.cursor = 'pointer';
+      th.style.whiteSpace = 'nowrap';
+      th.dataset.key = col.key;
+      th.addEventListener('click', function() {
+        if (g.sort && g.sort.key === col.key) g.sort.dir = g.sort.dir === 'asc' ? 'desc' : 'asc';
+        else g.sort = { key: col.key, dir: 'asc' };
+        g.page = 1; gridApply(g);
+      });
+    });
+  }
+  return g;
+}
+
+function gridSetData(id, data) {
+  const g = Grids[id];
+  g.data = data || [];
+  g.page = 1;
+  (g.cfg.selects || []).forEach(function(s, i) {
+    const el = document.getElementById(g.cfg.id + '-sel' + i);
+    const keep = g.sel[i] || '';
+    const vals = {};
+    g.data.forEach(function(r) { const v = s.value(r); if (v !== undefined && v !== null && v !== '') vals[v] = true; });
+    el.innerHTML = '<option value="">All</option>' + Object.keys(vals).sort().map(function(v) {
+      return '<option value="' + esc(v) + '"' + (v === keep ? ' selected' : '') + '>' + esc(v) + '</option>';
+    }).join('');
+  });
+  gridApply(g);
+}
+
+function gridApply(g) {
+  const cfg = g.cfg;
+  const q = g.q.trim().toLowerCase();
+  let rows = g.data.filter(function(r) {
+    if (cfg.dateOf && (g.from || g.to)) {
+      const d = cfg.dateOf(r);
+      if (!d) return false;
+      if (g.from && d < g.from) return false;
+      if (g.to && d > g.to) return false;
+    }
+    for (let i = 0; i < (cfg.selects || []).length; i++) {
+      if (g.sel[i] && String(cfg.selects[i].value(r)) !== g.sel[i]) return false;
+    }
+    if (q) {
+      if (r.__s === undefined) r.__s = String(cfg.searchText(r)).toLowerCase();
+      if (r.__s.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+
+  if (g.sort) {
+    const col = (cfg.columns || []).filter(function(c) { return c.key === g.sort.key; })[0];
+    const getter = col && col.sortVal ? col.sortVal : function(r) { return r[g.sort.key]; };
+    const mul = g.sort.dir === 'desc' ? -1 : 1;
+    rows = rows.map(function(r, i) { return { r: r, i: i, v: getter(r) }; }).sort(function(a, b) {
+      let x = a.v, y = b.v;
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * mul || (a.i - b.i);
+      x = String(x === undefined || x === null ? '' : x).toLowerCase();
+      y = String(y === undefined || y === null ? '' : y).toLowerCase();
+      return x.localeCompare(y, undefined, { numeric: true }) * mul || (a.i - b.i);
+    }).map(function(o) { return o.r; });
+  }
+  g.view = rows;
+
+  const total = rows.length;
+  const pages = Math.max(1, Math.ceil(total / g.pageSize));
+  if (g.page > pages) g.page = pages;
+  const start = (g.page - 1) * g.pageSize;
+  const slice = rows.slice(start, start + g.pageSize);
+
+  const body = document.getElementById(cfg.bodyEl);
+  if (!slice.length) {
+    body.innerHTML = cfg.colspan
+      ? '<tr><td colspan="' + cfg.colspan + '" class="text-center text-muted">' + esc(cfg.emptyText || 'No records found.') + '</td></tr>'
+      : '<div class="list-group-item text-center text-muted">' + esc(cfg.emptyText || 'No records found.') + '</div>';
+  } else {
+    body.innerHTML = slice.map(cfg.rowHtml).join('');
+  }
+
+  if (cfg.tableEl) {
+    document.querySelectorAll('#' + cfg.tableEl + ' thead th').forEach(function(th) {
+      if (!th.dataset.key) return;
+      th.querySelectorAll('.sort-ind').forEach(function(n) { n.remove(); });
+      const ind = document.createElement('span');
+      ind.className = 'sort-ind ms-1 text-muted small';
+      ind.textContent = (g.sort && g.sort.key === th.dataset.key) ? (g.sort.dir === 'asc' ? '▲' : '▼') : '⇅';
+      th.appendChild(ind);
+    });
+  }
+  gridRenderPager(g, total, pages, start, slice.length);
+  sizePersonalPane();
+}
+
+function gridRenderPager(g, total, pages, start, shown) {
+  const el = document.getElementById(g.cfg.pagerEl);
+  if (!total) { el.innerHTML = '<div class="small text-muted">0 results</div>'; return; }
+  const nums = [];
+  const add = function(p) { if (nums.indexOf(p) === -1 && p >= 1 && p <= pages) nums.push(p); };
+  add(1); add(2); for (let p = g.page - 1; p <= g.page + 1; p++) add(p); add(pages - 1); add(pages);
+  nums.sort(function(a, b) { return a - b; });
+  let items = '<li class="page-item' + (g.page === 1 ? ' disabled' : '') + '"><a class="page-link" href="#" data-p="' + (g.page - 1) + '">&laquo;</a></li>';
+  let prev = 0;
+  nums.forEach(function(p) {
+    if (p - prev > 1) items += '<li class="page-item disabled"><span class="page-link">…</span></li>';
+    items += '<li class="page-item' + (p === g.page ? ' active' : '') + '"><a class="page-link" href="#" data-p="' + p + '">' + p + '</a></li>';
+    prev = p;
+  });
+  items += '<li class="page-item' + (g.page === pages ? ' disabled' : '') + '"><a class="page-link" href="#" data-p="' + (g.page + 1) + '">&raquo;</a></li>';
+  el.innerHTML = '<div class="d-flex flex-wrap justify-content-between align-items-center gap-2">' +
+    '<div class="small text-muted">Showing ' + (start + 1) + '–' + (start + shown) + ' of ' + total + (total !== g.data.length ? ' (filtered from ' + g.data.length + ')' : '') + '</div>' +
+    '<nav><ul class="pagination pagination-sm mb-0">' + items + '</ul></nav></div>';
+  el.querySelectorAll('a.page-link').forEach(function(a) {
+    a.addEventListener('click', function(e) {
+      e.preventDefault();
+      const p = parseInt(a.dataset.p, 10);
+      if (p >= 1 && p <= pages && p !== g.page) { g.page = p; gridApply(g); }
+    });
+  });
+}
+
+function hoursNum(v) {
+  if (v === undefined || v === null || v === '' || v === 'N/A') return 0;
+  if (typeof v === 'number') return v;
+  const s = String(v);
+  if (s.indexOf(':') !== -1) { const p = s.split(':'); return (parseInt(p[0], 10) || 0) + (parseInt(p[1], 10) || 0) / 60; }
+  return parseFloat(s) || 0;
+}
+function moneyNum(v) { return typeof v === 'number' ? v : (parseFloat(String(v === undefined || v === null ? '' : v).replace(/[^0-9.\-]/g, '')) || 0); }
+function mdyToYmd(s) { // "MM/dd/yyyy" -> yyyy-mm-dd
+  const m = String(s || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (!m) return null;
+  return m[3] + '-' + (m[1].length < 2 ? '0' : '') + m[1] + '-' + (m[2].length < 2 ? '0' : '') + m[2];
+}
+
+function ensureGrids() {
+  if (Grids.personal) return;
+  createGrid({
+    id: 'personal', toolbarEl: 'personal-toolbar', pagerEl: 'personal-pager', bodyEl: 'personal-records-container',
+    emptyText: 'No records found.',
+    dateOf: function(r) { return r.__d; },
+    selects: [{ label: 'Status', value: function(r) { return r.dayStatus; } }],
+    columns: [
+      { key: 'ts' }, { key: 'work' }
+    ],
+    sorts: [
+      { label: 'Date: Newest first', key: 'ts', dir: 'desc' },
+      { label: 'Date: Oldest first', key: 'ts', dir: 'asc' },
+      { label: 'Work hours: High → Low', key: 'work', dir: 'desc' },
+      { label: 'Work hours: Low → High', key: 'work', dir: 'asc' }
+    ],
+    defaultSort: { key: 'ts', dir: 'desc' },
+    searchText: function(r) {
+      return [r.__dateStr, r.dayStatus, r.inTime, r.outTime, formatTimeWithAMPM(r.inTime), formatTimeWithAMPM(r.outTime),
+              r.inLocation, r.outLocation, r.inGeofenceStatus, r.outGeofenceStatus, r.overtimePermit, r.leaveApproved,
+              formatTime(r.totalHours), formatTime(r.overtimeHours)].join(' ');
+    },
+    rowHtml: personalRowHtml
+  });
+  createGrid({
+    id: 'admin', extraHtml:
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">Start date</label><input type="date" id="admin-start-date" class="form-control" aria-label="Start Date"></div>' +
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">End date</label><input type="date" id="admin-end-date" class="form-control" aria-label="End Date"></div>' +
+      '<div class="col-12 col-md-3"><label class="form-label small mb-1">Employee</label><select id="admin-employee-filter" class="form-select" aria-label="Employee Filter"><option value="">All Employees</option></select></div>' +
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="loadAdminRecords()"><i class="bi bi-funnel"></i> Load</button></div>' +
+      '<div class="w-100"></div>',
+    toolbarEl: 'admin-toolbar', pagerEl: 'admin-pager', bodyEl: 'admin-records-table', tableEl: 'admin-table',
+    colspan: 20, emptyText: 'No records found.',
+    selects: [{ label: 'Day status', value: function(r) { return r.dayStatus; } }],
+    sorts: [
+      { label: 'Latest first', key: 'ts', dir: 'desc' },
+      { label: 'Oldest first', key: 'ts', dir: 'asc' },
+      { label: 'Name: A → Z', key: 'name', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'name', dir: 'desc' },
+      { label: 'Employee ID: A → Z', key: 'employeeId', dir: 'asc' },
+      { label: 'Employee ID: Z → A', key: 'employeeId', dir: 'desc' }
+    ],
+    defaultSort: { key: 'ts', dir: 'desc' },
+    columns: [
+      { key: 'ts' }, { key: 'employeeId' }, { key: 'name' },
+      { key: 'inTime' }, { key: 'outTime' }, {}, {}, {}, {}, {}, {},
+      { key: 'inLocation' }, { key: 'outLocation' }, { key: 'inGeofenceStatus' }, { key: 'outGeofenceStatus' },
+      { key: 'dayStatus' }, { key: 'overtimePermit' }, { key: 'leaveApproved' },
+      { key: 'totalHours', sortVal: function(r) { return hoursNum(r.totalHours); } },
+      { key: 'overtimeHours', sortVal: function(r) { return hoursNum(r.overtimeHours); } }
+    ],
+    searchText: function(r) {
+      return [r.timestamp, r.employeeId, r.name, formatTimeWithAMPM(r.inTime), formatTimeWithAMPM(r.outTime), r.inLocation, r.outLocation,
+              r.inGeofenceStatus, r.outGeofenceStatus, r.dayStatus, r.overtimePermit, r.leaveApproved,
+              formatTime(r.totalHours), formatTime(r.overtimeHours)].join(' ');
+    },
+    rowHtml: adminRowHtml
+  });
+  createGrid({
+    id: 'ot', extraHtml:
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">Start date</label><input type="date" id="ot-start-date" class="form-control"></div>' +
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">End date</label><input type="date" id="ot-end-date" class="form-control"></div>' +
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="loadOvertimeRecords()"><i class="bi bi-funnel"></i> Load</button></div>',
+    toolbarEl: 'ot-toolbar', pagerEl: 'ot-pager', bodyEl: 'ot-records-table', tableEl: 'ot-table',
+    colspan: 11, emptyText: 'No overtime found for this period.',
+    selects: [{ label: 'Status', value: function(r) { return r.status; } }],
+    sorts: [
+      { label: 'Latest first', key: 'ymd', dir: 'desc' },
+      { label: 'Oldest first', key: 'ymd', dir: 'asc' },
+      { label: 'Name: A \u2192 Z', key: 'name', dir: 'asc' },
+      { label: 'Name: Z \u2192 A', key: 'name', dir: 'desc' },
+      { label: 'Most OT first', key: 'totalMins', dir: 'desc' },
+      { label: 'Least OT first', key: 'totalMins', dir: 'asc' }
+    ],
+    defaultSort: { key: 'ymd', dir: 'desc' },
+    columns: [
+      { key: 'ymd' }, { key: 'employeeId' }, { key: 'name' }, { key: 'inTime' }, { key: 'outTime' },
+      { key: 'earlyMins' }, { key: 'lateMins' }, { key: 'totalMins' },
+      { key: 'paidOT', sortVal: function(r) { return hoursNum(r.paidOT); } }, { key: 'status' }, {}
+    ],
+    searchText: function(r) { return [r.date, r.employeeId, r.name, formatTimeWithAMPM(r.inTime), formatTimeWithAMPM(r.outTime), r.morningOT, r.eveningOT, r.totalOT, r.paidOT, r.status].join(' '); },
+    rowHtml: function(r) {
+      return '<tr><td>' + esc(r.date) + '</td><td>' + esc(r.employeeId) + '</td><td>' + esc(r.name) + '</td>' +
+        '<td>' + formatTimeWithAMPM(r.inTime) + '</td><td>' + formatTimeWithAMPM(r.outTime) + '</td>' +
+        '<td>' + (r.earlyMins > 0 ? esc(r.morningOT) : '\u2014') + '</td><td>' + (r.lateMins > 0 ? esc(r.eveningOT) : '\u2014') + '</td>' +
+        '<td><b>' + esc(r.totalOT) + '</b></td><td>' + esc(r.paidOT) + '</td><td>' + pill(r.status) + '</td>' +
+        '<td><button class="btn btn-sm btn-outline-primary py-0" onclick="openOvertimeFor(\'' + esc(r.employeeId) + '\',\'' + esc(r.ymd) + '\')"><i class="bi bi-pencil-square"></i> Review</button></td></tr>';
+    }
+  });
+  createGrid({
+    id: 'reg', extraHtml:
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="openRegularisationModal()"><i class="bi bi-plus-circle"></i> New request</button></div>',
+    toolbarEl: 'reg-toolbar', pagerEl: 'reg-pager', bodyEl: 'reg-records-table', tableEl: 'reg-table',
+    colspan: 8, emptyText: 'No regularisation requests yet.',
+    selects: [{ label: 'Status', value: function(r) { return r.status; } }, { label: 'Type', value: function(r) { return r.type; } }],
+    sorts: [
+      { label: 'Date: Newest first', key: 'date', dir: 'desc' },
+      { label: 'Date: Oldest first', key: 'date', dir: 'asc' },
+      { label: 'Name: A → Z', key: 'employeeName', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'employeeName', dir: 'desc' }
+    ],
+    defaultSort: { key: 'date', dir: 'desc' },
+    columns: [{ key: 'date' }, { key: 'employeeName' }, { key: 'type' }, { key: 'inTime' }, { key: 'outTime' }, { key: 'reason' }, { key: 'status' }, {}],
+    searchText: function(r) { return [r.date, r.employeeId, r.employeeName, r.type, r.inTime, r.outTime, r.reason, r.status, r.actionBy, r.remark].join(' '); },
+    rowHtml: function(r) {
+      const isAdmin = AppState.user.role === 'Admin';
+      let act = '';
+      if (r.status === 'Pending') {
+        if (isAdmin) act = '<div class="btn-group"><button class="btn btn-sm btn-success" title="Approve" onclick="decideReg(\'' + esc(r.requestId) + '\',\'Approved\')"><i class="bi bi-check-lg"></i></button>' +
+          '<button class="btn btn-sm btn-danger" title="Reject" onclick="decideReg(\'' + esc(r.requestId) + '\',\'Rejected\')"><i class="bi bi-x-lg"></i></button></div>';
+        else act = '<button class="btn btn-sm btn-outline-secondary py-0" onclick="cancelReg(\'' + esc(r.requestId) + '\')">Cancel</button>';
+      } else if (r.actionBy) {
+        act = '<small class="text-muted">' + esc(r.actionBy) + (r.remark ? ' • ' + esc(r.remark) : '') + '</small>';
+      }
+      return '<tr><td>' + esc(mdyOfYmd(r.date)) + '</td><td>' + esc(r.employeeName) + ' <small class="text-muted">(' + esc(r.employeeId) + ')</small></td>' +
+        '<td>' + esc(r.type) + '</td><td>' + (r.inTime ? formatTimeWithAMPM(r.inTime) : '—') + '</td><td>' + (r.outTime ? formatTimeWithAMPM(r.outTime) : '—') + '</td>' +
+        '<td>' + esc(r.reason) + '</td><td>' + pill(r.status) + '</td><td>' + act + '</td></tr>';
+    }
+  });
+  createGrid({
+    id: 'act', extraHtml:
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">From date</label><input type="date" id="act-start-date" class="form-control"></div>' +
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">To date</label><input type="date" id="act-end-date" class="form-control"></div>' +
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="loadActivityLog()"><i class="bi bi-funnel"></i> Load</button></div>',
+    toolbarEl: 'act-toolbar', pagerEl: 'act-pager', bodyEl: 'act-records-table', tableEl: 'act-table',
+    colspan: 8, emptyText: 'No activity found for this period.',
+    selects: [
+      { label: 'User', value: function(r) { return r.name || r.employeeId; } },
+      { label: 'Category', value: function(r) { return r.category; } },
+      { label: 'Action', value: function(r) { return r.action; } },
+      { label: 'Result', value: function(r) { return r.result; } }
+    ],
+    sorts: [
+      { label: 'Latest first', key: 'ts', dir: 'desc' },
+      { label: 'Oldest first', key: 'ts', dir: 'asc' },
+      { label: 'User: A \u2192 Z', key: 'name', dir: 'asc' },
+      { label: 'User: Z \u2192 A', key: 'name', dir: 'desc' }
+    ],
+    defaultSort: { key: 'ts', dir: 'desc' },
+    columns: [{ key: 'ts' }, { key: 'name' }, { key: 'role' }, { key: 'category' }, { key: 'action' }, { key: 'details' }, { key: 'target' }, { key: 'result' }],
+    searchText: function(r) { return [r.time, r.employeeId, r.name, r.role, r.category, r.action, r.details, r.target, r.result].join(' '); },
+    rowHtml: function(r) {
+      const cls = r.result === 'Failed' ? 'bad' : 'ok';
+      return '<tr><td style="white-space:nowrap">' + esc(r.time) + '</td><td>' + esc(r.name) + ' <small class="text-muted">(' + esc(r.employeeId) + ')</small></td>' +
+        '<td>' + esc(r.role) + '</td><td>' + esc(r.category) + '</td><td><b>' + esc(r.action) + '</b></td>' +
+        '<td>' + esc(r.details) + '</td><td>' + esc(r.target) + '</td><td><span class="pill pill-' + cls + '">' + esc(r.result) + '</span></td></tr>';
+    }
+  });
+  createGrid({
+    id: 'dash', toolbarEl: 'dash-toolbar', pagerEl: 'dash-pager', bodyEl: 'dash-records-table', tableEl: 'dash-table',
+    colspan: 10, emptyText: 'No data for this period.',
+    defaultSort: { key: 'presentDays', dir: 'desc' },
+    sorts: [
+      { label: 'Name: A \u2192 Z', key: 'name', dir: 'asc' },
+      { label: 'Name: Z \u2192 A', key: 'name', dir: 'desc' },
+      { label: 'Most present', key: 'presentDays', dir: 'desc' },
+      { label: 'Best on-time %', key: 'onTimePct', dir: 'desc' },
+      { label: 'Most late days', key: 'lateDays', dir: 'desc' },
+      { label: 'Most overtime', key: 'otMins', dir: 'desc' },
+      { label: 'Most regularisations', key: 'regTotal', dir: 'desc' },
+      { label: 'Most leave', key: 'leaveDays', dir: 'desc' },
+      { label: 'Highest avg hours', key: 'avgHours', dir: 'desc' }
+    ],
+    columns: [{ key: 'name' }, { key: 'presentDays' }, { key: 'attendancePct' }, { key: 'onTimePct' }, { key: 'lateDays' }, { key: 'avgInMin' }, { key: 'avgHours' }, { key: 'otMins' }, { key: 'regTotal' }, { key: 'leaveDays' }],
+    searchText: function(r) { return [r.name, r.employeeId, r.role].join(' '); },
+    rowHtml: function(r) {
+      const bar = function(p, c) { return '<span class="mini-bar"><i style="width:' + Math.max(0, Math.min(100, p)) + '%;background:' + c + '"></i></span>'; };
+      return '<tr data-click="emp:' + esc(r.employeeId) + ':" title="Click for details"><td>' + esc(r.name) + ' <small class="text-muted">(' + esc(r.employeeId) + ')</small></td>' +
+        '<td>' + r.presentDays + '</td>' +
+        '<td>' + bar(r.attendancePct, '#2563eb') + r.attendancePct + '%</td>' +
+        '<td>' + (r.presentDays ? bar(r.onTimePct, r.onTimePct >= 80 ? '#16a34a' : '#f59e0b') + r.onTimePct + '%' : '\u2014') + '</td>' +
+        '<td>' + r.lateDays + '</td><td>' + (r.avgIn ? formatTimeWithAMPM(r.avgIn) : '\u2014') + '</td>' +
+        '<td>' + (r.avgHours ? r.avgHours + ' h' : '\u2014') + '</td>' +
+        '<td title="Approved: ' + esc(r.otApproved) + '">' + (r.otMins ? esc(r.ot) : '\u2014') + '</td>' +
+        '<td>' + (r.regTotal ? r.regTotal + ' <small class="text-muted">(' + r.regApproved + ' ok)</small>' : '\u2014') + '</td>' +
+        '<td>' + (r.leaveDays || '\u2014') + '</td></tr>';
+    }
+  });
+  createGrid({
+    id: 'emp', extraHtml:
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="openEmployeeModal()"><i class="bi bi-person-plus-fill"></i> Add employee</button></div>',
+    toolbarEl: 'emp-toolbar', pagerEl: 'emp-pager', bodyEl: 'emp-records-table', tableEl: 'emp-table',
+    colspan: 6, emptyText: 'No employees found.',
+    selects: [{ label: 'Role', value: function(r) { return r.role; } }],
+    sorts: [
+      { label: 'Name: A \u2192 Z', key: 'name', dir: 'asc' },
+      { label: 'Name: Z \u2192 A', key: 'name', dir: 'desc' },
+      { label: 'ID: A \u2192 Z', key: 'employeeId', dir: 'asc' },
+      { label: 'ID: Z \u2192 A', key: 'employeeId', dir: 'desc' }
+    ],
+    defaultSort: { key: 'name', dir: 'asc' },
+    columns: [{ key: 'employeeId' }, { key: 'name' }, { key: 'role' }, { key: 'email' }, {}, {}],
+    searchText: function(r) { return [r.employeeId, r.name, r.role, r.email, r.locations.map(function(l) { return l.name; }).join(' ')].join(' '); },
+    rowHtml: function(r) {
+      const locs = r.locations.length
+        ? r.locations.map(function(l) { return '<span class="loc-chip" title="' + esc(l.lat + ', ' + l.lon) + '">' + esc(l.name) + '</span>'; }).join('')
+        : '<span class="text-danger small">None \u2013 cannot punch</span>';
+      const me = AppState.user && String(r.employeeId).toUpperCase() === String(AppState.user.employeeId).toUpperCase();
+      return '<tr><td>' + esc(r.employeeId) + '</td><td>' + esc(r.name) + '</td><td>' + pill(r.role === 'Admin' ? 'Office' : 'Present').replace(/>[^<]*</, '>' + esc(r.role) + '<') + '</td>' +
+        '<td>' + esc(r.email || '\u2014') + '</td><td>' + locs + '</td>' +
+        '<td><div class="btn-group">' +
+          '<button class="btn btn-sm btn-outline-primary" title="Edit" onclick="openEmployeeModal(\'' + esc(r.employeeId) + '\')"><i class="bi bi-pencil-square"></i></button>' +
+          '<button class="btn btn-sm btn-outline-danger" title="' + (me ? 'You cannot remove yourself' : 'Remove') + '"' + (me ? ' disabled' : '') + ' onclick="openDeleteEmployee(\'' + esc(r.employeeId) + '\')"><i class="bi bi-trash"></i></button>' +
+        '</div></td></tr>';
+    }
+  });
+  createGrid({
+    id: 'pending', toolbarEl: 'pending-toolbar', pagerEl: 'pending-pager', bodyEl: 'leave-approval-table', tableEl: 'pending-table',
+    colspan: 6, emptyText: 'No pending leave requests.',
+    dateOf: function(r) { return mdyToYmd(r.fromDate); },
+    selects: [{ label: 'Leave type', value: function(r) { return r.leaveType; } }],
+    sorts: [
+      { label: 'Name: A → Z', key: 'employeeName', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'employeeName', dir: 'desc' },
+      { label: 'From date: Newest', key: 'from', dir: 'desc' },
+      { label: 'From date: Oldest', key: 'from', dir: 'asc' }
+    ],
+    columns: [
+      { key: 'employeeName' }, { key: 'from' },
+      { key: 'toYmd' }, { key: 'leaveType' }, { key: 'reason' }, {}
+    ],
+    searchText: function(r) { return [r.employeeName, r.employeeId, r.fromDate, r.toDate, r.leaveType, r.leaveTime, r.reason].join(' '); },
+    rowHtml: pendingRowHtml
+  });
+  createGrid({
+    id: 'onleave', extraHtml:
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">From date</label><input type="date" id="leave-start-date" class="form-control"></div>' +
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">To date</label><input type="date" id="leave-end-date" class="form-control"></div>' +
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="loadEmployeesOnLeave()"><i class="bi bi-funnel"></i> Filter</button></div>',
+    toolbarEl: 'onleave-toolbar', pagerEl: 'onleave-pager', bodyEl: 'leave-records-table', tableEl: 'onleave-table',
+    colspan: 4, emptyText: 'No employees on leave.',
+    selects: [{ label: 'Leave status', value: function(r) { return r.leaveStatus; } }],
+    sorts: [
+      { label: 'Name: A → Z', key: 'employeeName', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'employeeName', dir: 'desc' },
+      { label: 'Employee ID: A → Z', key: 'employeeId', dir: 'asc' },
+      { label: 'Employee ID: Z → A', key: 'employeeId', dir: 'desc' },
+      { label: 'Date: Newest first', key: 'ymd', dir: 'desc' },
+      { label: 'Date: Oldest first', key: 'ymd', dir: 'asc' }
+    ],
+    columns: [{ key: 'employeeId' }, { key: 'employeeName' }, { key: 'leaveStatus' }, { key: 'ymd' }],
+    searchText: function(r) { return [r.employeeId, r.employeeName, r.leaveStatus, r.date].join(' '); },
+    rowHtml: function(r) {
+      return '<tr><td>' + esc(r.employeeId) + '</td><td>' + esc(r.employeeName) + '</td><td>' + esc(r.leaveStatus) + '</td><td>' + esc(r.date) + '</td></tr>';
+    }
+  });
+  createGrid({
+    id: 'salary', toolbarEl: 'salary-toolbar', pagerEl: 'salary-pager', bodyEl: 'all-salary-details-table', tableEl: 'salary-table',
+    colspan: 14, emptyText: 'No salary records.',
+    sorts: [
+      { label: 'Name: A → Z', key: 'employeeName', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'employeeName', dir: 'desc' },
+      { label: 'Payable: High → Low', key: 'payableN', dir: 'desc' },
+      { label: 'Payable: Low → High', key: 'payableN', dir: 'asc' }
+    ],
+    defaultSort: { key: 'employeeName', dir: 'asc' },
+    columns: [
+      { key: 'employeeName' }, { key: 'totalNoOfDays' }, { key: 'noOfSunday' }, { key: 'presentDays' }, { key: 'absentDays' }, { key: 'holidays' },
+      { key: 'plannedWorkingHours', sortVal: function(r) { return hoursNum(r.plannedWorkingHours); } },
+      { key: 'actualWorkingHours', sortVal: function(r) { return hoursNum(r.actualWorkingHours); } },
+      { key: 'overtime', sortVal: function(r) { return hoursNum(r.overtime); } },
+      { key: 'otAmount', sortVal: function(r) { return moneyNum(r.otAmount); } },
+      { key: 'monthlySalary', sortVal: function(r) { return moneyNum(r.monthlySalary); } },
+      { key: 'penalty', sortVal: function(r) { return moneyNum(r.penalty); } },
+      { key: 'advance', sortVal: function(r) { return moneyNum(r.advance); } },
+      { key: 'payableN' }
+    ],
+    searchText: function(r) { return [r.employeeName, r.totalNoOfDays, r.presentDays, r.absentDays, r.holidays, formatCurrency(r.monthlySalary), formatCurrency(r.payable)].join(' '); },
+    rowHtml: function(r) {
+      return '<tr><td>' + esc(r.employeeName) + '</td><td>' + esc(r.totalNoOfDays) + '</td><td>' + esc(r.noOfSunday) + '</td><td>' + esc(r.presentDays) +
+        '</td><td>' + esc(r.absentDays) + '</td><td>' + esc(r.holidays) + '</td><td>' + formatTime(r.plannedWorkingHours) + '</td><td>' + formatTime(r.actualWorkingHours) +
+        '</td><td>' + formatTime(r.overtime) + '</td><td>' + formatCurrency(r.otAmount) + '</td><td>' + formatCurrency(r.monthlySalary) +
+        '</td><td>' + formatCurrency(r.penalty) + '</td><td>' + formatCurrency(r.advance) + '</td><td>' + formatCurrency(r.payable) + '</td></tr>';
+    }
+  });
+}
+
+
+// --- RECORDS VIEW ---
+function loadPersonalRecords() {
+  ensureGrids();
+  showLoader("Loading your records...");
+  google.script.run.withSuccessHandler(renderPersonalRecords).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadPersonalRecords error: " + error.message);
+    document.getElementById('personal-records-container').innerHTML = '<div class="list-group-item text-center text-danger">Error loading records: ' + error.message + '</div>';
+  }).getPersonalRecords(AppState.user.employeeId);
+}
+
+function renderPersonalRecords(records) {
+  hideLoader();
+  ensureGrids();
+  (records || []).forEach(function(r) {
+    const d = r.timestamp ? new Date(r.timestamp) : null; // server sends UTC-midnight ISO
+    if (d && !isNaN(d.getTime())) {
+      r.__d = d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + d.getUTCDate()).slice(-2);
+      r.__dateStr = (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '/' + d.getUTCFullYear();
+      r.ts = d.getTime();
+    } else { r.__d = null; r.__dateStr = 'Unknown Date'; r.ts = 0; }
+    r.work = hoursNum(r.totalHours);
+  });
+  gridSetData('personal', records || []);
+  sizePersonalPane();
+}
+
+function personalRowHtml(record) {
+  const status = record.dayStatus || 'Present';
+  const badgeClass = status === 'Full Day' ? 'success' : status === 'Half Day' ? 'warning' : 'secondary';
+  return '<div class="list-group-item mb-2 shadow-sm border-start border-4 border-info">' +
+       '<div class="d-flex justify-content-between align-items-center">' +
+         '<h6 class="mb-0 fw-bold text-primary">' + esc(record.__dateStr) + '</h6>' +
+         '<span class="badge bg-' + badgeClass + '">' + esc(status) + '</span>' +
+       '</div>' +
+       '<div class="row mt-2 small">' +
+         '<div class="col-6 border-end">' +
+           '<div><i class="bi bi-box-arrow-in-right text-success"></i> <b>In:</b> ' + formatTimeWithAMPM(record.inTime) + '</div>' +
+           '<div class="text-muted">' + esc(record.inLocation || 'No Loc') + '</div>' +
+           (record.inImageUrl && record.inImageUrl !== 'N/A' ? '<a href="' + esc(record.inImageUrl) + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
+         '</div>' +
+         '<div class="col-6">' +
+           '<div><i class="bi bi-box-arrow-left text-danger"></i> <b>Out:</b> ' + formatTimeWithAMPM(record.outTime) + '</div>' +
+           '<div class="text-muted">' + esc(record.outLocation || 'No Loc') + '</div>' +
+           (record.outImageUrl && record.outImageUrl !== 'N/A' ? '<a href="' + esc(record.outImageUrl) + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
+         '</div>' +
+       '</div>' +
+       '<div class="mt-2 pt-2 border-top d-flex justify-content-between small">' +
+         '<span><b>Work:</b> ' + formatTime(record.totalHours) + '</span>' +
+         '<span><b>OT:</b> ' + formatTime(record.overtimeHours) + '</span>' +
+       '</div>' +
+     '</div>';
+}
+
+// --- ADMIN RECORDS ---
+function loadAdminRecords() {
+  ensureGrids();
+  const sd = document.getElementById('admin-start-date'), ed = document.getElementById('admin-end-date');
+  if (!sd.value && !ed.value && !sd.dataset.init) { // first open: current month only (much faster)
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1));
+    ed.value = ymd(n);
+    sd.dataset.init = '1';
+  }
+  showLoader("Loading employee records...");
+  const filters = {
+    employeeId: document.getElementById('admin-employee-filter').value,
+    startDate: document.getElementById('admin-start-date').value,
+    endDate: document.getElementById('admin-end-date').value,
+    employeeFilter: ''
+  };
+  google.script.run.withSuccessHandler(renderAdminRecords).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadAdminRecords error: " + error.message);
+    document.getElementById('admin-records-table').innerHTML = '<tr><td colspan="20" class="text-center text-danger">Error: ' + error.message + '</td></tr>';
+  }).getAllEmployeeRecords(filters);
+  logView('Viewed Employee Records', (filters.startDate || '') + ' to ' + (filters.endDate || '') + (filters.employeeId ? ' | ' + filters.employeeId : ' | all employees'));
+}
+
+function renderAdminRecords(records) {
+  hideLoader();
+  ensureGrids();
+  (records || []).forEach(function(r) {
+    const t = Date.parse(String(r.timestamp).replace(', ', ' '));
+    r.ts = isNaN(t) ? 0 : t;
+  });
+  gridSetData('admin', records || []);
+}
+
+function pill(v) {
+  const t = String(v === undefined || v === null || v === '' ? 'N/A' : v), l = t.toLowerCase();
+  const c = (l === 'n/a') ? 'na' : /(full day|present|in range|approved|office)/.test(l) ? 'ok' : /(half|pending|late|partly)/.test(l) ? 'warn' : /(absent|out of range|rejected|outside)/.test(l) ? 'bad' : 'na';
+  return '<span class="pill pill-' + c + '">' + esc(t) + '</span>';
+}
+
+function adminRowHtml(record) {
+  const link = function(u) { return (u && u !== 'N/A') ? '<a href="' + esc(u) + '" target="_blank">View</a>' : 'N/A'; };
+  return '<tr>' +
+         '<td>' + esc(record.timestamp) + '</td>' +
+         '<td>' + esc(record.employeeId) + '</td>' +
+         '<td>' + esc(record.name) + '</td>' +
+         '<td>' + formatTimeWithAMPM(record.inTime) + '</td>' +
+         '<td>' + formatTimeWithAMPM(record.outTime) + '</td>' +
+         '<td>' + esc(record.inLatitude) + '</td>' +
+         '<td>' + esc(record.inLongitude) + '</td>' +
+         '<td>' + esc(record.outLatitude) + '</td>' +
+         '<td>' + esc(record.outLongitude) + '</td>' +
+         '<td>' + link(record.inImageUrl) + '</td>' +
+         '<td>' + link(record.outImageUrl) + '</td>' +
+         '<td>' + esc(record.inLocation) + '</td>' +
+         '<td>' + esc(record.outLocation) + '</td>' +
+         '<td>' + pill(record.inGeofenceStatus) + '</td>' +
+         '<td>' + pill(record.outGeofenceStatus) + '</td>' +
+         '<td>' + pill(record.dayStatus) + '</td>' +
+         '<td>' + esc(record.overtimePermit) + '</td>' +
+         '<td>' + esc(record.leaveApproved) + '</td>' +
+         '<td>' + formatTime(record.totalHours) + '</td>' +
+         '<td>' + formatTime(record.overtimeHours) + '</td>' +
+       '</tr>';
+}
+
+
+// --- OVERTIME TAB (admin) ---
+var otLoaded = false;
+function loadOvertimeRecords() {
+  if (AppState.user.role !== "Admin") return;
+  ensureGrids();
+  const sd = document.getElementById('ot-start-date'), ed = document.getElementById('ot-end-date');
+  if (!sd.value && !ed.value && !sd.dataset.init) { // first open: current month
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1));
+    ed.value = ymd(n);
+    sd.dataset.init = '1';
+  }
+  showLoader("Loading overtime...");
+  google.script.run.withSuccessHandler(function(records) {
+    hideLoader();
+    otLoaded = true;
+    gridSetData('ot', records || []);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Could not load overtime: " + error.message);
+  }).getOvertimeRecords({ startDate: sd.value, endDate: ed.value });
+}
+
+// Open the Overtime modal pre-filled for one employee/date
+function openOvertimeFor(employeeId, dateYmd) {
+  openLeaveOvertimeModal();
+  document.getElementById('overtime-employee').value = employeeId;
+  document.getElementById('overtime-date').value = dateYmd;
+  fetchOvertimeDetailsForAdmin();
+}
+
+
+// =====================================================================
+// DASHBOARD (admin)
+// =====================================================================
+var dashCharts = {};
+var DASH = { blue: '#2563eb', orange: '#ea580c', violet: '#7c3aed', teal: '#0d9488', slate: '#94a3b8', grid: 'rgba(100,116,139,.18)', text: '#475569' };
+
+function dashChart(id, cfg) {
+  if (typeof Chart === 'undefined') return;
+  if (dashCharts[id]) dashCharts[id].destroy();
+  Chart.defaults.font.family = '"Segoe UI", system-ui, sans-serif';
+  Chart.defaults.color = DASH.text;
+  cfg.options = cfg.options || {};
+  cfg.options.responsive = true;
+  cfg.options.maintainAspectRatio = false;
+  if (cfg.onPick) {
+    const pick = cfg.onPick; delete cfg.onPick;
+    cfg.options.onClick = function(evt, els, chart) {
+      const mode = cfg.type === 'line' ? 'index' : 'nearest';
+      const hit = chart.getElementsAtEventForMode(evt, mode, { intersect: cfg.type !== 'line' }, true);
+      if (hit && hit.length) pick(hit[0].index);
+    };
+    cfg.options.onHover = function(evt, els) { evt.native.target.style.cursor = els.length || cfg.type === 'line' ? 'pointer' : 'default'; };
+  }
+  dashCharts[id] = new Chart(document.getElementById(id), cfg);
+}
+
+function dashPreset(kind) {
+  const n = new Date(), sd = document.getElementById('dash-start'), ed = document.getElementById('dash-end');
+  if (kind === 'week') { sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 6)); ed.value = ymd(n); }
+  else if (kind === 'last') { sd.value = ymd(new Date(n.getFullYear(), n.getMonth() - 1, 1)); ed.value = ymd(new Date(n.getFullYear(), n.getMonth(), 0)); }
+  else { sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1)); ed.value = ymd(n); }
+  loadDashboard(true);
+}
+
+function loadDashboard(force) {
+  if (AppState.user.role !== 'Admin') return;
+  ensureGrids();
+  const sd = document.getElementById('dash-start'), ed = document.getElementById('dash-end');
+  if (!sd.value && !ed.value) {
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1)); ed.value = ymd(n);
+  } else if (!force && sd.dataset.loaded === sd.value + '|' + ed.value + '|' + Array.from(dashSel).sort().join(',')) {
+    return; // same range already on screen
+  }
+  showLoader('Building dashboard...');
+  google.script.run.withSuccessHandler(function(d) {
+    hideLoader();
+    sd.dataset.loaded = sd.value + '|' + ed.value + '|' + Array.from(dashSel).sort().join(',');
+    renderDashboard(d);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert('Could not load the dashboard: ' + error.message);
+  }).getDashboardData(AppState.user.employeeId, { startDate: sd.value, endDate: ed.value, employeeIds: Array.from(dashSel) });
+}
+
+function dashTile(k, v, s, cls, key) {
+  const live = !!key; // key is '' when there is nothing behind the number
+  return '<div class="kpi ' + (cls || '') + (live ? '' : ' kpi-static') + '"' + (live ? ' data-click="' + key + '" role="button" tabindex="0" title="Click for details"' : '') + '>' +
+    '<div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div><div class="s">' + esc(s || '') + '</div></div>';
+}
+
+function dashLeaderboard(elId, people, valFn, fmtFn, color, emptyText, topic) {
+  const rows = people.filter(function(p) { return valFn(p) > 0; })
+    .sort(function(a, b) { return valFn(b) - valFn(a) || b.presentDays - a.presentDays; }).slice(0, 5);
+  const el = document.getElementById(elId);
+  if (!rows.length) { el.innerHTML = '<div class="lb-empty">' + esc(emptyText) + '</div>'; return; }
+  const max = valFn(rows[0]) || 1;
+  el.innerHTML = rows.map(function(p, i) {
+    return '<div class="lb-row" data-click="emp:' + esc(p.employeeId) + ':' + (topic || '') + '" role="button" tabindex="0" title="Click for ' + esc(p.name) + '\'s details"><span class="lb-rank">' + (i + 1) + '</span>' +
+      '<div style="min-width:0"><div class="lb-name" title="' + esc(p.name) + '">' + esc(p.name) + '</div>' +
+      '<div class="lb-bar"><i style="width:' + Math.round(valFn(p) * 100 / max) + '%;background:' + color + '"></i></div></div>' +
+      '<span class="lb-val">' + esc(fmtFn(p)) + '</span></div>';
+  }).join('');
+}
+
+var dashData = null;
+function renderDashboard(d) {
+  dashData = d;
+  const k = d.kpis, people = d.people || [];
+  const DT = d.details || { days: [], regs: [], leaves: [], leavesPending: [] };
+  const has = function(n, key) { return n > 0 ? key : ''; };
+  const lateN = DT.days.filter(function(x) { return x.late; }).length;
+  document.getElementById('dash-range').textContent = mdyOfYmd(d.range.start) + ' \u2013 ' + mdyOfYmd(d.range.end) + ' \u2022 ' + d.range.workDays + ' working days' + (d.range.selected ? ' \u2022 ' + dashEmpLabel() : '');
+
+  document.getElementById('dash-kpis').innerHTML =
+    dashTile('Attendance', k.attendancePct + '%', k.presentDays + ' present days \u2022 ' + k.headcount + ' staff', '', has(k.presentDays + people.length, 'attendance')) +
+    dashTile('On time', k.onTimePct + '%', 'punched in by 10:30', k.onTimePct >= 80 ? 'good' : 'warn', has(DT.days.length - lateN, 'ontime')) +
+    dashTile('Late arrivals', k.lateCount, 'after 10:30', k.lateCount ? 'warn' : 'good', has(lateN, 'late')) +
+    dashTile('Avg hours / day', k.avgHours + ' h', 'completed days', '', has(DT.days.filter(function(x) { return x.hours != null; }).length, 'hours')) +
+    dashTile('Overtime', k.otTotal, k.otApproved + ' approved', 'ot', has(DT.days.filter(function(x) { return x.otMins > 0; }).length, 'ot')) +
+    dashTile('Regularisations', k.regTotal, k.pendingReg + ' pending', k.pendingReg ? 'warn' : '', has(DT.regs.length, 'reg')) +
+    dashTile('Leave pending', k.pendingLeave, 'awaiting approval', k.pendingLeave ? 'warn' : 'good', has(DT.leavesPending.length, 'leave')) +
+    dashTile('Out of range', k.outOfRange, 'punches outside geofence', k.outOfRange ? 'bad' : 'good', has(DT.days.filter(function(x) { return x.outRange; }).length, 'range'));
+
+  // 1) daily attendance (two series: present, late)
+  const t = d.trend || [];
+  dashChart('ch-trend', {
+    type: 'line',
+    onPick: function(i) { if (t[i]) dashShow('day:' + t[i].ymd); },
+    data: {
+      labels: t.map(function(x) { return x.ymd.substring(5).replace('-', '/'); }),
+      datasets: [
+        { label: 'Present', data: t.map(function(x) { return x.present; }), borderColor: DASH.blue, backgroundColor: 'rgba(37,99,235,.10)', fill: true, tension: .3, borderWidth: 2, pointRadius: 3, pointHoverRadius: 6 },
+        { label: 'Late', data: t.map(function(x) { return x.late; }), borderColor: DASH.orange, tension: .3, borderWidth: 2, pointRadius: 3, pointHoverRadius: 6 }
+      ]
+    },
+    options: { interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: DASH.grid } } } }
+  });
+
+  // 2) day status doughnut
+  const sm = d.statusMix || {}, order = ['Full Day', 'Half Day', 'Present', 'Incomplete'], cols = [DASH.blue, DASH.orange, DASH.violet, DASH.slate];
+  const keys = order.filter(function(x) { return sm[x]; }).concat(Object.keys(sm).filter(function(x) { return order.indexOf(x) < 0; }));
+  dashChart('ch-status', {
+    type: 'doughnut',
+    onPick: function(i) { dashShow('status:' + keys[i]); },
+    data: { labels: keys, datasets: [{ data: keys.map(function(x) { return sm[x]; }), backgroundColor: keys.map(function(x) { const i = order.indexOf(x); return cols[i < 0 ? 3 : i]; }), borderColor: '#fff', borderWidth: 2 }] },
+    options: { cutout: '62%', plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } } } }
+  });
+
+  // 3) arrival distribution (one series; the on-time window is blue, later buckets orange)
+  dashChart('ch-arrival', {
+    type: 'bar',
+    onPick: function(i) { dashShow('bucket:' + i); },
+    data: {
+      labels: ['before 9:00', '9:00\u20139:30', '9:30\u201310:00', '10:00\u201310:30', '10:30\u201311:00', '11:00\u201311:30', 'after 11:30'],
+      datasets: [{ label: 'Days', data: d.arrival || [], borderRadius: 4, maxBarThickness: 38,
+        backgroundColor: [DASH.blue, DASH.blue, DASH.blue, DASH.blue, DASH.orange, DASH.orange, DASH.orange] }]
+    },
+    options: { plugins: { legend: { display: false } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: DASH.grid } } } }
+  });
+
+  // 4) late by weekday (Mon..Sat)
+  const dn = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], lw = d.lateByDow || [];
+  dashChart('ch-dow', {
+    type: 'bar',
+    onPick: function(i) { dashShow('dow:' + (i + 1)); },
+    data: { labels: dn, datasets: [{ label: 'Late arrivals', data: [1, 2, 3, 4, 5, 6].map(function(i) { return lw[i] || 0; }), backgroundColor: DASH.orange, borderRadius: 4, maxBarThickness: 34 }] },
+    options: { plugins: { legend: { display: false } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: DASH.grid } } } }
+  });
+
+  // leaderboards
+  dashLeaderboard('lb-ot', people, function(p) { return p.otMins; }, function(p) { return p.ot + ' h'; }, DASH.violet, 'No overtime in this period.', 'ot');
+  dashLeaderboard('lb-ontime', people.filter(function(p) { return p.presentDays >= 3; }), function(p) { return p.onTimePct; }, function(p) { return p.onTimePct + '% \u2022 ' + p.presentDays + 'd'; }, DASH.blue, 'Needs at least 3 present days.', 'ontime');
+  dashLeaderboard('lb-late', people, function(p) { return p.lateDays; }, function(p) { return p.lateDays + (p.lateDays === 1 ? ' day' : ' days'); }, DASH.orange, 'Nobody was late. \ud83c\udf89', 'late');
+  dashLeaderboard('lb-reg', people, function(p) { return p.regTotal; }, function(p) { return p.regTotal + ' (' + p.regApproved + ' ok)'; }, DASH.blue, 'No regularisation requests.', 'reg');
+  dashLeaderboard('lb-leave', people, function(p) { return p.leaveDays; }, function(p) { return p.leaveDays + (p.leaveDays === 1 ? ' day' : ' days'); }, DASH.slate, 'No approved leave.', 'leave');
+  dashLeaderboard('lb-hours', people, function(p) { return p.avgHours; }, function(p) { return p.avgHours + ' h'; }, DASH.teal, 'No completed days yet.', 'hours');
+
+  gridSetData('dash', people);
+  logView('Viewed Dashboard', d.range.start + ' to ' + d.range.end);
+}
+
+// =====================================================================
+// EMPLOYEE MANAGEMENT (admin)
+// =====================================================================
+var empData = [];
+function loadEmployeesAdmin() {
+  if (AppState.user.role !== 'Admin') return;
+  ensureGrids();
+  showLoader('Loading employees...');
+  google.script.run.withSuccessHandler(function(rows) {
+    hideLoader();
+    empData = rows || [];
+    gridSetData('emp', empData);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert('Could not load employees: ' + error.message);
+  }).adminGetEmployees(AppState.user.employeeId);
+}
+
+function empFind(id) { return empData.filter(function(e) { return e.employeeId === id; })[0]; }
+
+function toggleEmpPass() {
+  const inp = document.getElementById('emp-pass'), ic = document.querySelector('#emp-pass-eye i');
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  ic.className = show ? 'bi bi-eye-slash' : 'bi bi-eye';
+}
+
+function addEmpLocRow(l) {
+  l = l || { name: '', lat: '', lon: '' };
+  const row = document.createElement('div');
+  row.className = 'emp-loc-row';
+  row.innerHTML =
+    '<input type="text" class="form-control form-control-sm loc-n" placeholder="Location name" value="' + esc(l.name) + '">' +
+    '<input type="text" class="form-control form-control-sm loc-lat" placeholder="Latitude" inputmode="decimal" value="' + esc(l.lat) + '">' +
+    '<input type="text" class="form-control form-control-sm loc-lon" placeholder="Longitude" inputmode="decimal" value="' + esc(l.lon) + '">' +
+    '<button type="button" class="btn btn-sm btn-outline-secondary" title="Use my current position" onclick="fillEmpLocHere(this)"><i class="bi bi-crosshair"></i></button>' +
+    '<button type="button" class="btn btn-sm btn-outline-danger" title="Remove this location" onclick="this.parentNode.remove()"><i class="bi bi-x-lg"></i></button>';
+  document.getElementById('emp-loc-rows').appendChild(row);
+}
+
+function fillEmpLocHere(btn) {
+  if (!navigator.geolocation) { alert('This browser cannot read your location.'); return; }
+  navigator.geolocation.getCurrentPosition(function(pos) {
+    const row = btn.parentNode;
+    row.querySelector('.loc-lat').value = pos.coords.latitude.toFixed(6);
+    row.querySelector('.loc-lon').value = pos.coords.longitude.toFixed(6);
+  }, function() { alert('Could not get your location. Allow location access and try again.'); }, { enableHighAccuracy: true });
+}
+
+function openEmployeeModal(id) {
+  const e = id ? empFind(id) : null;
+  document.getElementById('emp-mode').value = e ? 'edit' : 'add';
+  document.getElementById('emp-modal-title').textContent = e ? 'Edit employee' : 'Add employee';
+  const idEl = document.getElementById('emp-id');
+  idEl.value = e ? e.employeeId : '';
+  idEl.readOnly = !!e; // the ID links to attendance history, so it can't change
+  document.getElementById('emp-name').value = e ? e.name : '';
+  document.getElementById('emp-role').value = e && e.role === 'Admin' ? 'Admin' : 'Employee';
+  document.getElementById('emp-email').value = e ? e.email : '';
+  const pw = document.getElementById('emp-pass');
+  pw.value = e ? e.password : '';
+  pw.type = 'password';
+  document.querySelector('#emp-pass-eye i').className = 'bi bi-eye';
+  document.getElementById('emp-loc-rows').innerHTML = '';
+  if (e && e.locations.length) e.locations.forEach(addEmpLocRow); else addEmpLocRow();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('empModal')).show();
+}
+
+function saveEmployee() {
+  const locs = Array.prototype.map.call(document.querySelectorAll('#emp-loc-rows .emp-loc-row'), function(r) {
+    return { name: r.querySelector('.loc-n').value.trim(), lat: r.querySelector('.loc-lat').value.trim(), lon: r.querySelector('.loc-lon').value.trim() };
+  });
+  const d = {
+    mode: document.getElementById('emp-mode').value,
+    employeeId: document.getElementById('emp-id').value.trim(),
+    name: document.getElementById('emp-name').value.trim(),
+    role: document.getElementById('emp-role').value,
+    email: document.getElementById('emp-email').value.trim(),
+    password: document.getElementById('emp-pass').value,
+    locations: locs
+  };
+  if (!d.employeeId || !d.name) { alert('Employee ID and name are required.'); return; }
+  if (!d.password) { alert('Please set a password.'); return; }
+  showLoader('Saving...');
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    alert(r.message);
+    if (r.status === 'success') {
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('empModal')).hide();
+      loadEmployeesAdmin();
+      populateEmployeeFilter();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert('Save failed: ' + error.message);
+  }).adminSaveEmployee(AppState.user.employeeId, d);
+}
+
+var empToDelete = null;
+function openDeleteEmployee(id) {
+  const e = empFind(id);
+  if (!e) return;
+  empToDelete = id;
+  document.getElementById('emp-del-name').textContent = e.name;
+  document.getElementById('emp-del-id').textContent = '(' + e.employeeId + ')';
+  document.getElementById('emp-del-check').checked = false;
+  document.getElementById('emp-del-btn').disabled = true;
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('empDelModal')).show();
+}
+
+function confirmDeleteEmployee() {
+  const checked = document.getElementById('emp-del-check').checked;
+  if (!checked || !empToDelete) return; // the box must be ticked
+  showLoader('Removing...');
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    alert(r.message);
+    if (r.status === 'success') {
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('empDelModal')).hide();
+      empToDelete = null;
+      loadEmployeesAdmin();
+      populateEmployeeFilter();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert('Remove failed: ' + error.message);
+  }).adminDeleteEmployee(AppState.user.employeeId, empToDelete, checked === true);
+}
+
+// ---- employee filter (multi-select) ----
+var dashEmployees = [];
+var dashSel = new Set();       // applied selection (empty = everyone)
+var dashPending = new Set();   // ticks in the open menu, applied with the Apply button
+
+function dashSetEmployees(list) {
+  dashEmployees = (list || []).map(function(e) { return { id: String(e.employeeId), name: String(e.name) }; })
+    .sort(function(a, b) { return a.name.localeCompare(b.name); });
+  dashEmpRender();
+}
+function dashEmpLabel() {
+  if (!dashSel.size) return 'All employees';
+  if (dashSel.size === 1) { const id = Array.from(dashSel)[0]; const e = dashEmployees.filter(function(x) { return x.id === id; })[0]; return e ? e.name : id; }
+  return dashSel.size + ' employees';
+}
+function dashEmpRefreshButton() {
+  document.getElementById('dash-emp-label').textContent = dashEmpLabel();
+  document.getElementById('dash-emp-btn').classList.toggle('active-filter', dashSel.size > 0);
+}
+function dashEmpRender() {
+  const q = (document.getElementById('dash-emp-q').value || '').trim().toLowerCase();
+  const box = document.getElementById('dash-emp-list');
+  const rows = dashEmployees.filter(function(e) { return !q || (e.name + ' ' + e.id).toLowerCase().indexOf(q) >= 0; });
+  box.innerHTML = rows.length ? rows.map(function(e) {
+    return '<label><input type="checkbox" class="form-check-input mt-0" value="' + esc(e.id) + '"' + (dashPending.has(e.id) ? ' checked' : '') + '> ' +
+      '<span>' + esc(e.name) + '</span><span class="id">' + esc(e.id) + '</span></label>';
+  }).join('') : '<div class="text-muted small p-2">No match.</div>';
+  box.querySelectorAll('input').forEach(function(cb) {
+    cb.addEventListener('change', function() { if (cb.checked) dashPending.add(cb.value); else dashPending.delete(cb.value); });
+  });
+}
+function dashEmpAll(on) {
+  const q = (document.getElementById('dash-emp-q').value || '').trim().toLowerCase();
+  dashEmployees.forEach(function(e) {
+    if (!on) { dashPending.delete(e.id); return; }
+    if (!q || (e.name + ' ' + e.id).toLowerCase().indexOf(q) >= 0) dashPending.add(e.id);
+  });
+  if (!on) dashPending.clear();
+  dashEmpRender();
+}
+function dashEmpClose() {
+  const m = document.getElementById('dash-emp-menu');
+  if (m) m.classList.remove('open');
+  const b = document.getElementById('dash-emp-btn');
+  if (b) b.setAttribute('aria-expanded', 'false');
+}
+function dashEmpToggle(e) {
+  if (e) e.stopPropagation();
+  const m = document.getElementById('dash-emp-menu'), b = document.getElementById('dash-emp-btn');
+  if (m.classList.contains('open')) { dashEmpClose(); return; }
+  dashPending = new Set(Array.from(dashSel));
+  document.getElementById('dash-emp-q').value = '';
+  dashEmpRender();
+  if (m.parentNode !== document.body) document.body.appendChild(m); // top level: an animated/transformed parent would otherwise offset a fixed menu
+  m.classList.add('open');
+  const r = b.getBoundingClientRect(), w = m.offsetWidth;
+  m.style.top = Math.min(r.bottom + 6, window.innerHeight - m.offsetHeight - 8) + 'px';
+  m.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+  b.setAttribute('aria-expanded', 'true');
+  setTimeout(function() { document.getElementById('dash-emp-q').focus(); }, 0);
+}
+function dashEmpApply() {
+  dashSel = new Set(Array.from(dashPending));
+  dashEmpRefreshButton();
+  dashEmpClose();
+  loadDashboard(true);
+}
+document.addEventListener('click', function(e) {
+  const m = document.getElementById('dash-emp-menu');
+  if (m && m.classList.contains('open') && !m.contains(e.target) && !e.target.closest('#dash-emp-btn')) dashEmpClose();
+});
+document.addEventListener('keydown', function(e) { if (e.key === 'Escape') dashEmpClose(); });
+window.addEventListener('resize', dashEmpClose);
+document.addEventListener('shown.bs.tab', dashEmpClose);
+
+// ---- detail popup: every tile / chart bar / ranking row opens the records behind it ----
+var DM = { cols: [], rows: [], sort: null, title: '' };
+var BUCKETS = ['before 9:00', '9:00\u20139:30', '9:30\u201310:00', '10:00\u201310:30', '10:30\u201311:00', '11:00\u201311:30', 'after 11:30'];
+var DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function dmTime(t) { return t ? formatTimeWithAMPM(t) : '\u2014'; }
+function dmDay(r) { return [
+  { h: 'Date', v: function(x) { return mdyOfYmd(x.ymd); }, s: function(x) { return x.ymd; } },
+  { h: 'Employee', v: function(x) { return x.name + ' (' + x.id + ')'; }, s: function(x) { return x.name; } },
+  { h: 'In', v: function(x) { return dmTime(x.inTime); }, s: function(x) { return x.inTime; } },
+  { h: 'Out', v: function(x) { return dmTime(x.outTime); }, s: function(x) { return x.outTime; } },
+  { h: 'Hours', v: function(x) { return x.hours == null ? '\u2014' : x.hours.toFixed(2); }, s: function(x) { return x.hours || 0; } },
+  { h: 'Status', v: function(x) { return x.status; }, s: function(x) { return x.status; } },
+  { h: 'OT', v: function(x) { return x.otMins ? x.ot + ' (' + x.otApproved + ' ok)' : '\u2014'; }, s: function(x) { return x.otMins; } },
+  { h: 'Arrival', v: function(x) { return x.late ? 'Late' : 'On time'; }, s: function(x) { return x.late ? 1 : 0; } }
+]; }
+function dmReg() { return [
+  { h: 'Date', v: function(x) { return mdyOfYmd(x.date); }, s: function(x) { return x.date; } },
+  { h: 'Employee', v: function(x) { return x.name + ' (' + x.id + ')'; }, s: function(x) { return x.name; } },
+  { h: 'Type', v: function(x) { return x.type; }, s: function(x) { return x.type; } },
+  { h: 'In', v: function(x) { return dmTime(x.inTime); }, s: function(x) { return x.inTime; } },
+  { h: 'Out', v: function(x) { return dmTime(x.outTime); }, s: function(x) { return x.outTime; } },
+  { h: 'Reason', v: function(x) { return x.reason; }, s: function(x) { return x.reason; } },
+  { h: 'Status', v: function(x) { return x.status; }, s: function(x) { return x.status; } },
+  { h: 'Decided by', v: function(x) { return x.actionBy || '\u2014'; }, s: function(x) { return x.actionBy; } }
+]; }
+function dmLeave(pending) { return [
+  { h: 'Employee', v: function(x) { return x.name + ' (' + x.id + ')'; }, s: function(x) { return x.name; } },
+  { h: 'From', v: function(x) { return mdyOfYmd(x.from); }, s: function(x) { return x.from; } },
+  { h: 'To', v: function(x) { return mdyOfYmd(x.to); }, s: function(x) { return x.to; } },
+  { h: 'Type', v: function(x) { return x.type; }, s: function(x) { return x.type; } }
+].concat(pending ? [] : [{ h: 'Days (no Sundays)', v: function(x) { return x.days; }, s: function(x) { return x.days; } }])
+ .concat([{ h: 'Reason', v: function(x) { return x.reason || '\u2014'; }, s: function(x) { return x.reason; } }]); }
+function dmPeople(extra) { return [
+  { h: 'Employee', v: function(x) { return x.name + ' (' + x.employeeId + ')'; }, s: function(x) { return x.name; } },
+  { h: 'Present', v: function(x) { return x.presentDays; }, s: function(x) { return x.presentDays; } },
+  { h: 'Attendance', v: function(x) { return x.attendancePct + '%'; }, s: function(x) { return x.attendancePct; } },
+  { h: 'On time', v: function(x) { return x.presentDays ? x.onTimePct + '%' : '\u2014'; }, s: function(x) { return x.onTimePct; } },
+  { h: 'Late days', v: function(x) { return x.lateDays; }, s: function(x) { return x.lateDays; } },
+  { h: 'Avg in', v: function(x) { return dmTime(x.avgIn); }, s: function(x) { return x.avgInMin; } },
+  { h: 'Avg hours', v: function(x) { return x.avgHours ? x.avgHours + ' h' : '\u2014'; }, s: function(x) { return x.avgHours; } }
+].concat(extra || []); }
+
+function dashModalOpen(title, sub, cols, rows, sort, chips) {
+  if (!rows || !rows.length) return; // nothing behind this number, so no popup
+  DM.title = title; DM.cols = cols; DM.rows = rows;
+  DM.sort = sort || null;
+  document.getElementById('dm-title').textContent = title;
+  document.getElementById('dm-sub').textContent = sub || '';
+  document.getElementById('dm-q').value = '';
+  document.getElementById('dm-chips').innerHTML = (chips || []).map(function(c) { return '<span class="dm-chip">' + esc(c) + '</span>'; }).join('');
+  const hd = document.querySelector('#dm-table thead');
+  hd.innerHTML = '<tr>' + cols.map(function(c, i) { return '<th data-i="' + i + '">' + esc(c.h) + '</th>'; }).join('') + '</tr>';
+  hd.querySelectorAll('th').forEach(function(th) {
+    th.addEventListener('click', function() {
+      const i = parseInt(th.dataset.i, 10);
+      DM.sort = (DM.sort && DM.sort.i === i) ? { i: i, dir: DM.sort.dir === 'asc' ? 'desc' : 'asc' } : { i: i, dir: 'asc' };
+      dashModalRender();
+    });
+  });
+  dashModalRender();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('dashModal')).show();
+}
+
+function dashModalRows() {
+  const q = document.getElementById('dm-q').value.trim().toLowerCase();
+  let rows = DM.rows;
+  if (q) rows = rows.filter(function(r) { return DM.cols.map(function(c) { return c.v(r); }).join(' ').toLowerCase().indexOf(q) >= 0; });
+  if (DM.sort) {
+    const c = DM.cols[DM.sort.i], dir = DM.sort.dir === 'asc' ? 1 : -1;
+    rows = rows.slice().sort(function(a, b) {
+      const x = c.s(a), y = c.s(b);
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir;
+      return String(x === undefined || x === null ? '' : x).localeCompare(String(y === undefined || y === null ? '' : y)) * dir;
+    });
+  }
+  return rows;
+}
+
+function dashModalRender() {
+  const rows = dashModalRows();
+  const body = document.querySelector('#dm-table tbody');
+  body.innerHTML = rows.length
+    ? rows.slice(0, 1000).map(function(r) { return '<tr>' + DM.cols.map(function(c) { return '<td>' + esc(c.v(r)) + '</td>'; }).join('') + '</tr>'; }).join('')
+    : '<tr><td colspan="' + DM.cols.length + '" class="text-center text-muted py-4">Nothing to show for this selection.</td></tr>';
+  document.getElementById('dm-count').textContent = rows.length + (rows.length === 1 ? ' row' : ' rows') + (rows.length > 1000 ? ' (first 1000 shown)' : '');
+  document.querySelectorAll('#dm-table thead th').forEach(function(th) {
+    const on = DM.sort && parseInt(th.dataset.i, 10) === DM.sort.i;
+    th.classList.toggle('sorted', !!on); th.classList.toggle('desc', !!on && DM.sort.dir === 'desc');
+  });
+}
+
+function dashModalCsv() {
+  const rows = dashModalRows();
+  const q = function(v) { return '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"'; };
+  const lines = [DM.cols.map(function(c) { return q(c.h); }).join(',')].concat(rows.map(function(r) { return DM.cols.map(function(c) { return q(c.v(r)); }).join(','); }));
+  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = DM.title.replace(/[^\w]+/g, '_') + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
+}
+
+function dashShow(key) {
+  if (!dashData) return;
+  if (!dashData.details) { loadDashboard(true); return; } // data from an older version: reload it
+  try { dashShowInner(key); } catch (err) { console.error('dashShow', key, err); alert('Could not open the details: ' + err.message); }
+}
+function dashShowInner(key) {
+  const D = dashData.details, K = dashData.kpis, R = dashData.range;
+  const period = mdyOfYmd(R.start) + ' \u2013 ' + mdyOfYmd(R.end);
+  const days = D.days, byLate = days.filter(function(x) { return x.late; });
+  const p = key.split(':'), t = p[0];
+
+  if (t === 'attendance') {
+    return dashModalOpen('Attendance by employee', period + ' \u2022 ' + R.workDays + ' working days', dmPeople([{ h: 'Leave days', v: function(x) { return x.leaveDays; }, s: function(x) { return x.leaveDays; } }]),
+      dashData.people.filter(function(x) { return x.role !== 'Admin' || x.presentDays; }), { i: 1, dir: 'desc' }, [K.presentDays + ' present days', K.attendancePct + '% overall']);
+  }
+  if (t === 'ontime') {
+    return dashModalOpen('On-time arrivals', period + ' \u2022 punched in by 10:30', dmDay(), days.filter(function(x) { return !x.late; }), { i: 0, dir: 'desc' },
+      [K.onTimePct + '% on time', (days.length - byLate.length) + ' of ' + days.length + ' days']);
+  }
+  if (t === 'late') {
+    return dashModalOpen('Late arrivals', period + ' \u2022 punched in after 10:30', dmDay(), byLate, { i: 0, dir: 'desc' }, [byLate.length + ' late arrivals']);
+  }
+  if (t === 'hours') {
+    return dashModalOpen('Hours worked', period + ' \u2022 completed days (grace rule applied)', dmDay(), days.filter(function(x) { return x.hours != null; }), { i: 4, dir: 'desc' }, ['Average ' + K.avgHours + ' h']);
+  }
+  if (t === 'ot') {
+    return dashModalOpen('Overtime', period, dmDay(), days.filter(function(x) { return x.otMins > 0; }), { i: 6, dir: 'desc' }, ['Total ' + K.otTotal, K.otApproved + ' approved']);
+  }
+  if (t === 'reg') {
+    return dashModalOpen('Regularisation requests', period, dmReg(), D.regs, { i: 0, dir: 'desc' }, [D.regs.length + ' in range', K.pendingReg + ' pending (all dates)']);
+  }
+  if (t === 'leave') {
+    return dashModalOpen('Leave awaiting approval', 'All pending requests', dmLeave(true), D.leavesPending, { i: 1, dir: 'asc' }, [D.leavesPending.length + ' pending']);
+  }
+  if (t === 'range') {
+    return dashModalOpen('Punches outside the geofence', period, dmDay(), days.filter(function(x) { return x.outRange; }), { i: 0, dir: 'desc' }, [K.outOfRange + ' days']);
+  }
+  if (t === 'day') {
+    const rows = days.filter(function(x) { return x.ymd === p[1]; });
+    return dashModalOpen('Attendance on ' + mdyOfYmd(p[1]), DOW[rows.length ? rows[0].dow : 0], dmDay(), rows, { i: 2, dir: 'asc' },
+      [rows.length + ' present', rows.filter(function(x) { return x.late; }).length + ' late']);
+  }
+  if (t === 'status') {
+    return dashModalOpen('Days marked "' + p[1] + '"', period, dmDay(), days.filter(function(x) { return x.status === p[1]; }), { i: 0, dir: 'desc' });
+  }
+  if (t === 'bucket') {
+    const b = parseInt(p[1], 10);
+    return dashModalOpen('Arrived ' + BUCKETS[b], period, dmDay(), days.filter(function(x) { return x.bucket === b; }), { i: 2, dir: 'asc' });
+  }
+  if (t === 'dow') {
+    const w = parseInt(p[1], 10);
+    return dashModalOpen('Late arrivals on ' + DOW[w] + 's', period, dmDay(), byLate.filter(function(x) { return x.dow === w; }), { i: 0, dir: 'desc' });
+  }
+  if (t === 'emp') {
+    const e = dashData.people.filter(function(x) { return x.employeeId === p[1]; })[0];
+    if (!e) return;
+    const mine = days.filter(function(x) { return String(x.id).toUpperCase() === e.employeeId.toUpperCase(); });
+    const chips = [e.presentDays + ' present', e.attendancePct + '% attendance', e.onTimePct + '% on time', e.lateDays + ' late',
+      'OT ' + e.ot + ' (' + e.otApproved + ' ok)', e.regTotal + ' regularisation' + (e.regTotal === 1 ? '' : 's'), e.leaveDays + ' leave day' + (e.leaveDays === 1 ? '' : 's')];
+    return dashModalOpen(e.name + ' (' + e.employeeId + ')', period + (e.role ? ' \u2022 ' + e.role : ''), dmDay().filter(function(c) { return c.h !== 'Employee'; }), mine, { i: 0, dir: 'desc' }, chips);
+  }
+}
+
+// one delegated handler: tiles and ranking rows (mouse + keyboard)
+document.addEventListener('click', function(e) {
+  const el = e.target.closest && e.target.closest('#nav-dash [data-click]');
+  if (el) dashShow(el.getAttribute('data-click'));
+});
+document.addEventListener('keydown', function(e) {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const el = e.target.closest && e.target.closest('#nav-dash [data-click]');
+  if (el) { e.preventDefault(); dashShow(el.getAttribute('data-click')); }
+});
+
+// --- ACTIVITY LOG (admin) ---
+function mdyOfYmd(s) { const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[2] + '/' + m[3] + '/' + m[1] : (s || ''); }
+
+function logView(action, details, target) {
+  google.script.run.logClientEvent(AppState.user.employeeId, 'Viewed', action, (target ? target + ' | ' : '') + details);
+}
+
+function loadActivityLog() {
+  if (AppState.user.role !== "Admin") return;
+  ensureGrids();
+  const sd = document.getElementById('act-start-date'), ed = document.getElementById('act-end-date');
+  if (!sd.value && !ed.value && !sd.dataset.init) { // first open: last 7 days
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 6));
+    ed.value = ymd(n);
+    sd.dataset.init = '1';
+  }
+  showLoader("Loading activity log...");
+  google.script.run.withSuccessHandler(function(rows) {
+    hideLoader();
+    gridSetData('act', rows || []);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Could not load activity log: " + error.message);
+  }).getActivityLog(AppState.user.employeeId, { startDate: sd.value, endDate: ed.value });
+}
+
+// --- REGULARISATION ---
+function loadRegularisations() {
+  ensureGrids();
+  showLoader("Loading regularisation requests...");
+  google.script.run.withSuccessHandler(function(rows) {
+    hideLoader();
+    gridSetData('reg', rows || []);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Could not load requests: " + error.message);
+  }).getRegularisations(AppState.user.employeeId);
+}
+
+function openRegularisationModal() {
+  const isAdmin = AppState.user.role === 'Admin';
+  document.getElementById('reg-employee-wrap').classList.toggle('d-none', !isAdmin);
+  document.getElementById('reg-now-wrap').classList.toggle('d-none', !isAdmin);
+  document.getElementById('reg-employee').value = '';
+  document.getElementById('reg-now').checked = false;
+  document.getElementById('reg-date').value = '';
+  document.getElementById('reg-date').max = ymd(new Date());
+  document.getElementById('reg-type').value = 'Full Day';
+  document.getElementById('reg-in').value = '';
+  document.getElementById('reg-out').value = '';
+  document.getElementById('reg-reason').value = '';
+  regTypeChanged();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('regModal')).show();
+}
+
+function regTypeChanged() {
+  const t = document.getElementById('reg-type').value;
+  document.getElementById('reg-in-wrap').classList.toggle('d-none', t === 'Evening (Punch Out)');
+  document.getElementById('reg-out-wrap').classList.toggle('d-none', t === 'Morning (Punch In)');
+}
+
+function submitRegularisation() {
+  const isAdmin = AppState.user.role === 'Admin';
+  const d = {
+    requesterId: AppState.user.employeeId,
+    employeeId: isAdmin ? document.getElementById('reg-employee').value : AppState.user.employeeId,
+    date: document.getElementById('reg-date').value,
+    type: document.getElementById('reg-type').value,
+    inTime: document.getElementById('reg-in').value,
+    outTime: document.getElementById('reg-out').value,
+    reason: document.getElementById('reg-reason').value,
+    approveNow: isAdmin && document.getElementById('reg-now').checked
+  };
+  if (!d.employeeId) { alert('Please select an employee.'); return; }
+  if (!d.date) { alert('Please choose the date.'); return; }
+  if (d.type !== 'Evening (Punch Out)' && !d.inTime) { alert('Please enter the In time.'); return; }
+  if (d.type !== 'Morning (Punch In)' && !d.outTime) { alert('Please enter the Out time.'); return; }
+  if (!d.reason.trim()) { alert('Please give a reason.'); return; }
+  showLoader("Submitting...");
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    alert(r.message);
+    if (r.status === 'success') {
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('regModal')).hide();
+      loadRegularisations();
+      if (typeof personalLoaded !== 'undefined' && personalLoaded) loadPersonalRecords();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Submission failed: " + error.message);
+  }).submitRegularisation(d);
+}
+
+function decideReg(requestId, status) {
+  let remark = '';
+  if (status === 'Rejected') { remark = prompt('Reason for rejecting (optional):') || ''; }
+  else if (!confirm('Approve this request? The attendance record will be updated.')) return;
+  showLoader("Updating...");
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    if (r.status !== 'success') alert(r.message);
+    loadRegularisations();
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Failed: " + error.message);
+  }).decideRegularisation(requestId, status, remark, AppState.user.employeeId);
+}
+
+function cancelReg(requestId) {
+  if (!confirm('Cancel this request?')) return;
+  showLoader("Cancelling...");
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    if (r.status !== 'success') alert(r.message);
+    loadRegularisations();
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Failed: " + error.message);
+  }).cancelRegularisation(requestId, AppState.user.employeeId);
+}
+
+// --- OVERTIME ---
+function openLeaveOvertimeModal() {
+  const modal = new bootstrap.Modal(document.getElementById('leaveOvertimeModal'));
+  const isAdmin = (AppState.user.role === "Admin");
+
+  // OT is auto-calculated from punches now — employees don't type times.
+  document.getElementById('overtime-date').value = '';
+  document.getElementById('overtime-from-time').value = '';
+  document.getElementById('overtime-to-time').value = '';
+  resetOvertimeApprovals();
+
+  // Hide the time inputs for employees; show them read-only for admin (as a preview)
+  const timeRow = document.getElementById('overtime-from-time').parentElement;
+  timeRow.classList.toggle('d-none', !isAdmin);
+  document.getElementById('overtime-from-time').readOnly = true;
+  document.getElementById('overtime-to-time').readOnly = true;
+
+  if (isAdmin) {
+    document.getElementById('overtime-employee').value = '';
+  }
+  modal.show();
+}
+// Admin must preview (fetch) a record before updating it.
+var overtimePreviewLoaded = false;
+
+function showOvertimeSummary(html, type) {
+  const box = document.getElementById('overtime-summary');
+  if (!box) return;
+  box.className = 'alert alert-' + (type || 'info') + ' small py-2';
+  box.innerHTML = html;
+}
+
+function resetOvertimeApprovals() {
+  overtimePreviewLoaded = false;
+  const box = document.getElementById('overtime-summary');
+  if (box) { box.className = 'alert alert-info small py-2 d-none'; box.innerHTML = ''; }
+  ['morning', 'evening'].forEach(function(part) {
+    const cb = document.getElementById('overtime-' + part + '-approved');
+    cb.checked = false;
+    cb.disabled = false;
+    document.getElementById('overtime-' + part + '-info').innerText = '';
+  });
+}
+
+function fetchOvertimeDetailsForAdmin() {
+  if (AppState.user.role !== "Admin") return;
+
+  const employeeId = document.getElementById('overtime-employee').value;
+  const otDate = document.getElementById('overtime-date').value;
+  const fromTimeInput = document.getElementById('overtime-from-time');
+  const toTimeInput = document.getElementById('overtime-to-time');
+
+  fromTimeInput.value = '';
+  toTimeInput.value = '';
+  resetOvertimeApprovals();
+  fromTimeInput.readOnly = true;
+  toTimeInput.readOnly = true;
+
+  if (!employeeId || !otDate) return;
+
+  showLoader("Fetching overtime data...");
+  google.script.run
+    .withSuccessHandler(function(response) {
+      hideLoader();
+      if (response && response.status === 'success') {
+        // Show the actual punch times for context
+        // <input type="time"> needs "HH:mm" (zero-padded), the sheet gives "9:45"
+        const pad = function(t) { return /^\d:\d\d/.test(t || '') ? '0' + t : (t || ''); };
+        fromTimeInput.value = pad(response.inTime).substring(0, 5);
+        toTimeInput.value = pad(response.outTime).substring(0, 5);
+        overtimePreviewLoaded = true;
+
+        // Per-part checkboxes; disabled when that window has no OT
+        [['morning', response.morningStatus, response.earlyMins, response.morningOT],
+         ['evening', response.eveningStatus, response.lateMins, response.eveningOT]].forEach(function(p) {
+          const cb = document.getElementById('overtime-' + p[0] + '-approved');
+          cb.checked = (p[1] === 'Approved');
+          cb.disabled = (p[2] <= 0);
+          document.getElementById('overtime-' + p[0] + '-info').innerText =
+            p[2] > 0 ? '(' + p[3] + ' - ' + p[1] + ')' : '(no OT)';
+        });
+
+        showOvertimeSummary(
+          '<div><b>Punch In:</b> ' + (response.inTime || 'N/A') +
+          ' &nbsp;|&nbsp; <b>Punch Out:</b> ' + (response.outTime || 'N/A') + '</div>' +
+          '<div><b>Morning OT:</b> ' + response.morningOT + ' (' + response.earlyMins + ' min) - ' + response.morningStatus + '</div>' +
+          '<div><b>Evening OT:</b> ' + response.eveningOT + ' (' + response.lateMins + ' min) - ' + response.eveningStatus + '</div>' +
+          '<div><b>Currently saved (paid) OT:</b> ' + response.storedOT + '</div>' +
+          '<div class="mt-1 text-muted">Tick the part(s) to approve and submit. Only approved parts are paid.</div>',
+          'info');
+      } else if (response && response.status === 'not_found') {
+        showOvertimeSummary('No attendance record found for this employee on this date.', 'warning');
+      } else {
+        showOvertimeSummary('An error occurred while fetching overtime data.', 'danger');
+      }
+    })
+    .withFailureHandler(function(error) {
+      hideLoader();
+      showOvertimeSummary('Error fetching overtime data: ' + error.message, 'danger');
+    })
+    .getOvertimeDetails(employeeId, otDate);
+}
+function submitOvertime() {
+  const isEmployee = AppState.user.role !== "Admin";
+  const employeeId = isEmployee ? AppState.user.employeeId : document.getElementById('overtime-employee').value;
+  const otDate = document.getElementById('overtime-date').value;
+
+  // Admin approves each part separately; employee just applies (Pending)
+  const morningApproved = !isEmployee ? document.getElementById('overtime-morning-approved').checked : false;
+  const eveningApproved = !isEmployee ? document.getElementById('overtime-evening-approved').checked : false;
+
+  if (!employeeId || !otDate) {
+    alert("Please select an employee and date.");
+    return;
+  }
+  if (!isEmployee && !overtimePreviewLoaded) {
+    alert("Please preview the record first (select employee and date) before updating.");
+    return;
+  }
+
+  showLoader("Submitting overtime...");
+  const data = {
+    employeeId: employeeId,
+    type: "Overtime",
+    byAdmin: !isEmployee,
+    actorId: AppState.user.employeeId,
+    morningApproved: morningApproved,
+    eveningApproved: eveningApproved,
+    otDate: otDate
+  };
+
+  google.script.run.withSuccessHandler(function(response) {
+    hideLoader();
+    const result = JSON.parse(response);
+    alert(result.message);
+    if (result.status === 'success') {
+      bootstrap.Modal.getInstance(document.getElementById('leaveOvertimeModal')).hide();
+      if (otLoaded && AppState.user.role === 'Admin') loadOvertimeRecords(); else loadPersonalRecords();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Submission failed: " + error.message);
+  }).submitLeaveOvertime(data);
+}
+
+function loadEmployeesOnLeave() {
+  ensureGrids();
+  const sd = document.getElementById('leave-start-date'), ed = document.getElementById('leave-end-date');
+  if (!sd.value && !ed.value) { sd.value = ed.value = ymd(new Date()); } // default: today
+  if (sd.value && !ed.value) ed.value = sd.value;
+  if (!sd.value && ed.value) sd.value = ed.value;
+  showLoader("Loading leave records...");
+  google.script.run.withSuccessHandler(renderLeaveRecords).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Could not load leave records: " + error.message);
+  }).getEmployeesOnLeave(sd.value, ed.value);
+}
+
+function renderLeaveRecords(records) {
+  hideLoader();
+  ensureGrids();
+  gridSetData('onleave', records || []);
+}
+
+// --- SALARY DETAILS ---
+function loadEmployeeList() {
+  google.script.run.withSuccessHandler(function(employees) {
+    const salaryEmployeeFilter = document.getElementById('salary-employee');
+    salaryEmployeeFilter.innerHTML = '<option value="">Select Employee</option>';
+    employees.forEach(function(emp) {
+      salaryEmployeeFilter.innerHTML += '<option value="' + emp.employeeId + '">' + emp.name + ' (' + emp.employeeId + ')</option>';
+    });
+    if (AppState.user.role !== "Admin") {
+      salaryEmployeeFilter.value = AppState.user.employeeId;
+      salaryEmployeeFilter.disabled = true;
+    }
+  }).withFailureHandler(function(error) {
+    console.error("loadEmployeeList error: " + error.message);
+  }).getEmployeeList();
+}
+
+function loadSalaryTab() {
+  // default range: 1st of the current month -> today (only when still empty)
+  const sd = document.getElementById('salary-start-date'), ed = document.getElementById('salary-end-date');
+  if (!sd.value && !ed.value) {
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1));
+    ed.value = ymd(n);
+  }
+  loadEmployeeList();
+}
+
+// Only one salary view at a time: a single employee card OR the all-employees table
+function toggleSalaryFilters() {
+  const pane = document.getElementById('nav-salary');
+  const hidden = pane.classList.toggle('filters-hidden');
+  const btn = document.getElementById('salary-main-toggle');
+  btn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+  btn.querySelector('span').textContent = hidden ? 'Show filters' : 'Hide filters';
+  btn.querySelector('i').className = hidden ? 'bi bi-funnel-fill' : 'bi bi-funnel';
+  sizePersonalPane();
+}
+
+function showSalaryView(mode) {
+  document.getElementById('salary-details-container').classList.toggle('d-none', mode !== 'single');
+  document.getElementById('all-salary-details-container').classList.toggle('d-none', mode !== 'all');
+  sizePersonalPane();
+}
+
+function loadSalaryDetails() {
+  const employeeId = document.getElementById('salary-employee').value || AppState.user.employeeId;
+  const startDate = document.getElementById('salary-start-date').value;
+  const endDate = document.getElementById('salary-end-date').value;
+  if (!employeeId || !startDate || !endDate) {
+    alert("Please select an employee and date range.");
+    return;
+  }
+  showSalaryView('single');
+  showLoader("Loading salary details...");
+  google.script.run.withSuccessHandler(renderSalaryDetails).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadSalaryDetails error: " + error.message);
+    document.getElementById('salary-details-container').innerHTML = '<div class="text-center text-danger">Error: ' + error.message + '</div>';
+  }).getSalaryDetails(employeeId, startDate, endDate);
+  logView('Viewed Salary', startDate + ' to ' + endDate, employeeId);
+}
+
+function renderSalaryDetails(response) {
+  hideLoader();
+  const container = document.getElementById('salary-details-container');
+  const data = JSON.parse(response);
+  if (data.message) {
+    container.innerHTML = '<div class="text-center">' + data.message + '</div>';
+    return;
+  }
+  const tile = function(k, v, cls) { return '<div class="sal-tile ' + (cls || '') + '"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; };
+  container.innerHTML = '<div class="sal-title">Salary Details for ' + esc(data.employeeName) + ' <span class="text-muted fw-normal small">(' + esc(data.startDate) + ' to ' + esc(data.endDate) + ')</span></div>' +
+    '<div class="sal-grid">' +
+      tile('Total No. of Days', esc(data.totalNoOfDays)) +
+      tile('No. of Sundays', esc(data.noOfSunday)) +
+      tile('Present Days', esc(data.presentDays)) +
+      tile('Absent Days', esc(data.absentDays), 'warn') +
+      tile('Holidays', esc(data.holidays)) +
+      tile('Planned Working Hours', formatTime(data.plannedWorkingHours)) +
+      tile('Actual Working Hours', formatTime(data.actualWorkingHours)) +
+      tile('Overtime', formatTime(data.overtime)) +
+      tile('OT Amount', formatCurrency(data.otAmount), 'money') +
+      tile('Monthly Salary', formatCurrency(data.monthlySalary), 'money') +
+      tile('Penalty', formatCurrency(data.penalty), 'warn') +
+      tile('Advance', formatCurrency(data.advance), 'warn') +
+      tile('Payable', formatCurrency(data.payable), 'pay') +
+    '</div>';
+}
+
+function loadAllSalaryDetails() {
+  const startDate = document.getElementById('salary-start-date').value;
+  const endDate = document.getElementById('salary-end-date').value;
+  if (!startDate || !endDate) {
+    alert("Please select a date range.");
+    return;
+  }
+  showSalaryView('all');
+  showLoader("Loading all salary details...");
+  google.script.run.withSuccessHandler(renderAllSalaryDetails).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadAllSalaryDetails error: " + error.message);
+    alert('Could not load salary details: ' + error.message);
+  }).getAllSalaryDetails(startDate, endDate);
+  logView('Viewed Salary (all employees)', startDate + ' to ' + endDate);
+}
+
+function renderAllSalaryDetails(response) {
+  hideLoader();
+  ensureGrids();
+  const data = JSON.parse(response);
+  if (data.message) { gridSetData('salary', []); return; }
+  (data.records || []).forEach(function(r) { r.payableN = moneyNum(r.payable); });
+  gridSetData('salary', data.records || []);
+}
+
+// --- NEW LEAVE APPLICATION FUNCTIONS ---
+
+function handleLeaveDateChange() {
+  const startDate = document.getElementById('leave-app-start-date').value;
+  const endDate = document.getElementById('leave-app-end-date').value;
+  const leaveTypeContainer = document.getElementById('leave-type-container');
+  const leaveTimeContainer = document.getElementById('leave-time-container');
+  const leaveAppType = document.getElementById('leave-app-type');
+
+  if (startDate && endDate && startDate !== endDate) {
+    leaveTypeContainer.classList.add('d-none');
+    leaveTimeContainer.classList.add('d-none');
+    leaveAppType.value = "Full Day";
+  } else {
+    leaveTypeContainer.classList.remove('d-none');
+    toggleLeaveTime();
+  }
+}
+
+function toggleLeaveTime() {
+  const leaveType = document.getElementById('leave-app-type').value;
+  const timeContainer = document.getElementById('leave-time-container');
+  if (leaveType === 'Early Leave') {
+    timeContainer.classList.remove('d-none');
+  } else {
+    timeContainer.classList.add('d-none');
+  }
+}
+function submitLeaveApplication() {
+  const startDate = document.getElementById('leave-app-start-date').value;
+  const endDate = document.getElementById('leave-app-end-date').value;
+  const leaveTypeSelect = document.getElementById('leave-app-type');
+  let leaveType = leaveTypeSelect.value;
+  const leaveTime = document.getElementById('leave-app-time').value;
+  const reason = document.getElementById('leave-app-reason').value;
+
+  if (!startDate || !endDate || !reason) {
+    alert("Please select a start date, end date, and provide a reason.");
+    return;
+  }
+
+  if (new Date(endDate) < new Date(startDate)) {
+    alert("End date cannot be before the start date.");
+    return;
+  }
+  
+  const isSingleDay = (startDate === endDate);
+  if (isSingleDay) {
+    if (leaveType === 'Early Leave' && !leaveTime) {
+      alert("Please specify the departure time for early leave.");
+      return;
+    }
+  } else {
+    leaveType = "Full Day"; // Force to Full Day for multi-day
+  }
+
+  showLoader("Submitting leave application...");
+  const data = {
+    employeeId: AppState.user.employeeId,
+    employeeName: AppState.user.name,
+    startDate: startDate,
+    endDate: endDate,
+    leaveType: leaveType,
+    leaveTime: isSingleDay && leaveType === 'Early Leave' ? leaveTime : 'N/A',
+    reason: reason
+  };
+
+  google.script.run.withSuccessHandler(function(response) {
+    hideLoader();
+    const result = JSON.parse(response);
+    alert(result.message);
+    if(result.status === 'success') {
+      document.getElementById('leave-app-start-date').value = '';
+      document.getElementById('leave-app-end-date').value = '';
+      document.getElementById('leave-app-reason').value = '';
+      document.getElementById('leave-app-time').value = '';
+      handleLeaveDateChange();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Submission failed: " + error.message);
+  }).submitLeaveApplication(data);
+}
+
+
+// --- NEW LEAVE APPROVAL FUNCTIONS (FOR ADMIN) ---
+
+function loadPendingLeaveRequests() {
+  if (AppState.user.role !== "Admin") return;
+  ensureGrids();
+  showLoader("Loading pending requests...");
+  google.script.run.withSuccessHandler(renderPendingRequests).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadPendingLeaveRequests error: " + error.message);
+    document.getElementById('leave-approval-table').innerHTML = '<tr><td colspan="6" class="text-center text-danger">Error: ' + error.message + '</td></tr>';
+  }).getPendingLeaveRequests();
+}
+
+function renderPendingRequests(requests) {
+  hideLoader();
+  ensureGrids();
+  (requests || []).forEach(function(r) { r.from = mdyToYmd(r.fromDate) || ''; r.toYmd = mdyToYmd(r.toDate) || ''; });
+  gridSetData('pending', requests || []);
+}
+
+function pendingRowHtml(req) {
+  const timeDisplay = req.leaveType === "Early Leave" ? ' at <span class="fw-bold">' + esc(req.leaveTime) + '</span>' : '';
+  return '<tr>' +
+         '<td>' + esc(req.employeeName) + ' <br><small class="text-muted">(' + esc(req.employeeId) + ')</small></td>' +
+         '<td>' + esc(req.fromDate) + '</td>' +
+         '<td>' + esc(req.toDate) + '</td>' +
+         '<td><span class="badge bg-info text-dark">' + esc(req.leaveType) + '</span>' + timeDisplay + '</td>' +
+         '<td>' + esc(req.reason) + '</td>' +
+         '<td><div class="btn-group" role="group">' +
+           '<button class="btn btn-sm btn-success" onclick="handleApproval(' + req.rowNum + ', \'Approved\')"><i class="bi bi-check-lg"></i></button>' +
+           '<button class="btn btn-sm btn-danger" onclick="handleApproval(' + req.rowNum + ', \'Rejected\')"><i class="bi bi-x-lg"></i></button>' +
+         '</div></td>' +
+       '</tr>';
+}
+
+function handleApproval(rowNum, status) {
+  showLoader("Updating status...");
+  google.script.run.withSuccessHandler(function(response) {
+    hideLoader();
+    const result = JSON.parse(response);
+    alert(result.message);
+    if(result.status === 'success') {
+      loadPendingLeaveRequests(); // Refresh the list
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Update failed: " + error.message);
+  }).updateLeaveStatus(rowNum, status, AppState.user.employeeId);
+}
+</script>

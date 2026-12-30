@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Attendance Portal</title>
+  <!-- Bootstrap CSS -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&display=swap" rel="stylesheet">
+  <!-- Bootstrap Icons -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    /* Data tabs: header, filters and pager stay fixed; only the data area scrolls */
+    .tab-pane.fit-pane.show.active { display: flex; flex-direction: column; overflow: hidden; }
+    .fit-pane > h4, .fit-pane > div[id$="-toolbar"], .fit-pane > div[id$="-pager"],
+    #nav-salary .salary-controls { flex: 0 0 auto; }
+    .fit-pane > .table-responsive { flex: 1 1 auto; min-height: 0; overflow: auto; }
+    .fit-pane .table-responsive thead th { position: sticky; top: 0; z-index: 2; }
+    #nav-salary #salary-details-container { flex: 0 1 auto; max-height: 35%; overflow: auto; }
+    #nav-salary #all-salary-details-container:not(.d-none) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+    #nav-salary #all-salary-details-container > .table-responsive { flex: 1 1 auto; min-height: 0; overflow: auto; }
+    #nav-salary #all-salary-details-container > div[id$="-toolbar"], #nav-salary #all-salary-details-container > div[id$="-pager"] { flex: 0 0 auto; }
+    /* Personal Records cards */
+    #personal-records-container {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid !important;
+      grid-template-columns: 1fr; gap: 12px; align-content: start; padding: 4px 6px 4px 2px;
+    }
+    #personal-records-container .list-group-item { margin: 0 !important; border-radius: .5rem; }
+    #personal-records-container > .text-center { grid-column: 1 / -1; }
+    @media (min-width: 768px)  { #personal-records-container { grid-template-columns: repeat(2, 1fr); } }
+    @media (min-width: 1400px) { #personal-records-container { grid-template-columns: repeat(3, 1fr); } }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-left">
+      <button type="button" id="nav-toggle" class="nav-toggle" aria-label="Menu" aria-expanded="false" onclick="toggleNavMenu(event)"><i class="bi bi-list"></i></button>
+      <div class="brand" aria-label="Attendance Portal">
+        <span class="brand-logo"><i class="bi bi-fingerprint"></i></span>
+        <span class="brand-text"><span class="brand-name">Attendance<b>Portal</b></span><span class="brand-tag">Track &bull; Approve &bull; Analyse</span></span>
+      </div>
+    </div>
+    <div class="d-flex align-items-center gap-2">
+      <button class="btn btn-outline-light" id="leave-overtime-btn" onclick="openLeaveOvertimeModal()"><i class="bi bi-clock-fill"></i><span class="d-none d-sm-inline"> Overtime</span></button>
+      <button type="button" class="user-chip" id="user-chip" title="Account" onclick="toggleUserCard(event)" aria-haspopup="true" aria-expanded="false">
+        <span class="user-avatar" id="user-avatar">?</span>
+        <span class="user-text d-none d-sm-flex"><span class="user-name" id="user-greeting"></span><span class="user-role" id="user-role"></span></span>
+      </button>
+    </div>
+  </header>
+
+  <div id="nav-backdrop" onclick="closeNavMenu()"></div>
+
+  <!-- account card (opens from the avatar / name in the header; shows the full name on small screens) -->
+  <div id="user-card" class="user-card" role="dialog" aria-label="Account">
+    <div class="uc-top">
+      <span class="user-avatar uc-avatar" id="uc-avatar">?</span>
+      <div class="uc-who">
+        <div class="uc-name" id="uc-name"></div>
+        <div class="uc-meta" id="uc-meta"></div>
+      </div>
+    </div>
+    <button type="button" class="btn btn-sm btn-outline-danger w-100 mt-3" onclick="closeUserCard(); handleLogout();"><i class="bi bi-box-arrow-right"></i> Logout</button>
+  </div>
+
+  <main class="container-fluid">
+    <nav id="main-nav">
+      <div class="nav nav-tabs" id="nav-tab" role="tablist">
+        <div class="nav-group" role="presentation"><span>My workspace</span></div>
+        <button title="Punch In/Out" class="nav-link active" id="nav-punch-tab" data-bs-toggle="tab" data-bs-target="#nav-punch" type="button" role="tab" aria-controls="nav-punch" aria-selected="true"><i class="bi bi-camera-video-fill text-primary"></i> <span class="lbl">Punch In/Out</span></button>
+        <button title="Leave Application" class="nav-link" id="nav-leave-app-tab" data-bs-toggle="tab" data-bs-target="#nav-leave-app" type="button" role="tab" aria-controls="nav-leave-app" aria-selected="false"><i class="bi bi-calendar-plus text-info"></i> <span class="lbl">Leave Application</span></button>
+        <button title="Personal Records" class="nav-link" id="nav-personal-tab" data-bs-toggle="tab" data-bs-target="#nav-personal" type="button" role="tab" aria-controls="nav-personal" aria-selected="false" onclick="loadPersonalRecords()"><i class="bi bi-person-lines-fill text-info"></i> <span class="lbl">Personal Records</span></button>
+        <button title="Regularisation" class="nav-link" id="nav-reg-tab" data-bs-toggle="tab" data-bs-target="#nav-reg" type="button" role="tab" aria-controls="nav-reg" aria-selected="false" onclick="loadRegularisations()"><i class="bi bi-pencil-square text-primary"></i> <span class="lbl">Regularisation</span></button>
+        <div class="nav-group d-none admin-only" role="presentation"><span>Insights</span></div>
+        <button title="Dashboard" class="nav-link d-none" id="nav-dash-tab" data-bs-toggle="tab" data-bs-target="#nav-dash" type="button" role="tab" aria-controls="nav-dash" aria-selected="false" onclick="loadDashboard()"><i class="bi bi-speedometer2 text-primary"></i> <span class="lbl">Dashboard</span></button>
+        <div class="nav-group d-none admin-only" role="presentation"><span>Records</span></div>
+        <button title="Employee Records" class="nav-link d-none" id="nav-admin-tab" data-bs-toggle="tab" data-bs-target="#nav-admin" type="button" role="tab" aria-controls="nav-admin" aria-selected="false" onclick="loadAdminRecords()"><i class="bi bi-people-fill text-secondary"></i> <span class="lbl">Employee Records</span></button>
+        <button title="Employees on Leave" class="nav-link d-none" id="nav-leave-tab" data-bs-toggle="tab" data-bs-target="#nav-leave" type="button" role="tab" aria-controls="nav-leave" aria-selected="false" onclick="loadEmployeesOnLeave()"><i class="bi bi-calendar-x text-warning"></i> <span class="lbl">Employees on Leave</span></button>
+        <div class="nav-group d-none admin-only" role="presentation"><span>Approvals</span></div>
+        <button title="Leave Approvals" class="nav-link d-none" id="nav-leave-approval-tab" data-bs-toggle="tab" data-bs-target="#nav-leave-approval" type="button" role="tab" aria-controls="nav-leave-approval" aria-selected="false" onclick="loadPendingLeaveRequests()"><i class="bi bi-check-circle-fill text-success"></i> <span class="lbl">Leave Approvals</span></button>
+        <button title="Overtime" class="nav-link d-none" id="nav-overtime-tab" data-bs-toggle="tab" data-bs-target="#nav-overtime" type="button" role="tab" aria-controls="nav-overtime" aria-selected="false" onclick="loadOvertimeRecords()"><i class="bi bi-hourglass-split text-danger"></i> <span class="lbl">Overtime</span></button>
+        <div class="nav-group d-none admin-only" role="presentation"><span>People &amp; payroll</span></div>
+        <button title="Employees" class="nav-link d-none" id="nav-emp-tab" data-bs-toggle="tab" data-bs-target="#nav-emp" type="button" role="tab" aria-controls="nav-emp" aria-selected="false" onclick="loadEmployeesAdmin()"><i class="bi bi-person-gear text-primary"></i> <span class="lbl">Employees</span></button>
+        <button title="Salary Details" class="nav-link d-none" id="nav-salary-tab" data-bs-toggle="tab" data-bs-target="#nav-salary" type="button" role="tab" aria-controls="nav-salary" aria-selected="false" onclick="loadSalaryTab()"><i class="bi bi-currency-dollar text-success"></i> <span class="lbl">Salary Details</span></button>
+        <div class="nav-group d-none admin-only" role="presentation"><span>Audit</span></div>
+        <button title="Activity Log" class="nav-link d-none" id="nav-activity-tab" data-bs-toggle="tab" data-bs-target="#nav-activity" type="button" role="tab" aria-controls="nav-activity" aria-selected="false" onclick="loadActivityLog()"><i class="bi bi-activity text-secondary"></i> <span class="lbl">Activity Log</span></button>
+      </div>
+    </nav>
+    <div class="tab-content" id="nav-tabContent">
+      <div class="tab-pane fade show active p-3" id="nav-punch" role="tabpanel" aria-labelledby="nav-punch-tab">
+        <div class="punch-wrap">
+          <div class="welcome-box">
+            <div class="welcome-hello">Welcome</div>
+            <div class="welcome-name" id="welcome-name" aria-live="polite"></div>
+          </div>
+          <p class="punch-note"><i class="bi bi-geo-alt-fill"></i> Your current location will be verified before punching.</p>
+          <div class="punch-grid">
+            <div class="punch-card punch-in">
+              <div class="punch-icon"><i class="bi bi-box-arrow-in-right"></i></div>
+              <h5>Punch In</h5>
+              <p>Start your work day</p>
+              <button id="punch-in-btn" class="btn btn-lg" onclick="initiatePunch('In')" disabled><i class="bi bi-camera-fill"></i> Punch In</button>
+            </div>
+            <div class="punch-card punch-out">
+              <div class="punch-icon"><i class="bi bi-box-arrow-left"></i></div>
+              <h5>Punch Out</h5>
+              <p>End your work day</p>
+              <button id="punch-out-btn" class="btn btn-lg" onclick="initiatePunch('Out')" disabled><i class="bi bi-camera-fill"></i> Punch Out</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-pane fade p-3 fit-pane" id="nav-emp" role="tabpanel" aria-labelledby="nav-emp-tab">
+        <h4 class="mb-3">Employees</h4>
+        <div id="emp-toolbar"></div>
+        <div class="table-responsive">
+          <table class="table table-striped table-hover" id="emp-table">
+            <thead>
+              <tr>
+                <th>Employee ID</th>
+                <th>Name</th>
+                <th>Role</th>
+                <th>Email</th>
+                <th>Punch locations</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="emp-records-table"></tbody>
+          </table>
+        </div>
+        <div id="emp-pager" class="mt-2"></div>
+      </div>
+
+      <div class="tab-pane fade p-2 p-md-3" id="nav-dash" role="tabpanel" aria-labelledby="nav-dash-tab">
+        <div class="dash-bar">
+          <div class="dash-title"><i class="bi bi-speedometer2"></i> Attendance Dashboard <small id="dash-range" class="text-muted"></small></div>
+          <div class="dash-ctrls">
+            <div class="btn-group btn-group-sm" role="group" aria-label="Quick range">
+              <button type="button" class="btn btn-outline-primary" onclick="dashPreset('week')">7 days</button>
+              <button type="button" class="btn btn-outline-primary" onclick="dashPreset('month')">This month</button>
+              <button type="button" class="btn btn-outline-primary" onclick="dashPreset('last')">Last month</button>
+            </div>
+            <div class="dash-emp-wrap" id="dash-emp-dd">
+              <button class="btn btn-sm btn-outline-secondary" type="button" id="dash-emp-btn" onclick="dashEmpToggle(event)" aria-haspopup="true" aria-expanded="false">
+                <i class="bi bi-people"></i> <span id="dash-emp-label">All employees</span> <i class="bi bi-chevron-down small"></i>
+              </button>
+              <div class="dash-emp-menu" id="dash-emp-menu" role="dialog" aria-label="Choose employees">
+                <input type="search" id="dash-emp-q" class="form-control form-control-sm mb-2" placeholder="Search employees..." oninput="dashEmpRender()">
+                <div class="d-flex gap-2 mb-2">
+                  <button type="button" class="btn btn-sm btn-outline-primary flex-fill" onclick="dashEmpAll(true)">Select shown</button>
+                  <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" onclick="dashEmpAll(false)">Clear</button>
+                </div>
+                <div id="dash-emp-list" class="dash-emp-list"></div>
+                <button type="button" class="btn btn-sm btn-primary w-100 mt-2" onclick="dashEmpApply()"><i class="bi bi-check2"></i> Apply</button>
+              </div>
+            </div>
+            <input type="date" id="dash-start" class="form-control form-control-sm" aria-label="From date">
+            <input type="date" id="dash-end" class="form-control form-control-sm" aria-label="To date">
+            <button type="button" class="btn btn-sm btn-primary" onclick="loadDashboard(true)"><i class="bi bi-arrow-repeat"></i> Refresh</button>
+          </div>
+        </div>
+
+        <div id="dash-kpis" class="dash-kpis"></div>
+
+        <div class="dash-grid">
+          <section class="dash-card span2">
+            <h6>Daily attendance <small>people present vs. late each day</small></h6>
+            <div class="chart-box"><canvas id="ch-trend" role="img" aria-label="Daily present and late line chart"></canvas></div>
+          </section>
+          <section class="dash-card">
+            <h6>Day status <small>how complete the days were</small></h6>
+            <div class="chart-box"><canvas id="ch-status" role="img" aria-label="Day status doughnut"></canvas></div>
+          </section>
+          <section class="dash-card span2">
+            <h6>When people arrive <small>first punch-in, count of days</small></h6>
+            <div class="chart-box"><canvas id="ch-arrival" role="img" aria-label="Arrival time distribution"></canvas></div>
+          </section>
+          <section class="dash-card">
+            <h6>Late arrivals by weekday</h6>
+            <div class="chart-box"><canvas id="ch-dow" role="img" aria-label="Late arrivals by weekday"></canvas></div>
+          </section>
+        </div>
+
+        <div class="dash-sub">Who stands out</div>
+        <div class="dash-lb">
+          <section class="dash-card"><h6><i class="bi bi-hourglass-split text-danger"></i> Most overtime</h6><div id="lb-ot"></div></section>
+          <section class="dash-card"><h6><i class="bi bi-alarm text-success"></i> Always on time</h6><div id="lb-ontime"></div></section>
+          <section class="dash-card"><h6><i class="bi bi-exclamation-triangle text-warning"></i> Most late arrivals</h6><div id="lb-late"></div></section>
+          <section class="dash-card"><h6><i class="bi bi-pencil-square text-primary"></i> Most regularisation requests</h6><div id="lb-reg"></div></section>
+          <section class="dash-card"><h6><i class="bi bi-calendar-x text-secondary"></i> Most leave days</h6><div id="lb-leave"></div></section>
+          <section class="dash-card"><h6><i class="bi bi-clock-history text-info"></i> Highest average hours</h6><div id="lb-hours"></div></section>
+        </div>
+
+        <div class="dash-sub">Employee scorecard</div>
+        <div class="dash-card dash-table">
+          <div id="dash-toolbar"></div>
+          <div class="table-responsive" style="max-height:460px">
+            <table class="table table-striped table-hover mb-0" id="dash-table">
+              <thead>
+                <tr>
+                  <th>Employee</th><th>Present</th><th>Attendance</th><th>On time</th><th>Late days</th><th>Avg in</th>
+                  <th>Avg hours</th><th>OT</th><th>Regularisations</th><th>Leave days</th>
+                </tr>
+              </thead>
+              <tbody id="dash-records-table"></tbody>
+            </table>
+          </div>
+          <div id="dash-pager" class="mt-2"></div>
+        </div>
+      </div>
+
+      <div class="tab-pane fade p-3" id="nav-leave-app" role="tabpanel" aria-labelledby="nav-leave-app-tab">
+        <div class="leave-card">
+          <div class="leave-head">
+            <div class="leave-head-icon"><i class="bi bi-calendar-plus"></i></div>
+            <div>
+              <h4>Leave Application</h4>
+              <small>Choose your dates and tell us why</small>
+            </div>
+          </div>
+          <div class="leave-body">
+            <div class="row g-3 mb-3">
+              <div class="col-sm-6">
+                <label for="leave-app-start-date" class="form-label"><i class="bi bi-calendar-event"></i> From Date</label>
+                <input type="date" id="leave-app-start-date" class="form-control" onchange="handleLeaveDateChange()" required>
+              </div>
+              <div class="col-sm-6">
+                <label for="leave-app-end-date" class="form-label"><i class="bi bi-calendar-check"></i> To Date</label>
+                <input type="date" id="leave-app-end-date" class="form-control" onchange="handleLeaveDateChange()" required>
+              </div>
+            </div>
+            <div class="mb-3" id="leave-type-container">
+              <label for="leave-app-type" class="form-label"><i class="bi bi-tag"></i> Leave Type</label>
+              <select id="leave-app-type" class="form-select" onchange="toggleLeaveTime()">
+                <option value="Full Day">Full Day</option>
+                <option value="Early Leave">Early Leave</option>
+              </select>
+            </div>
+            <div class="mb-3 d-none" id="leave-time-container">
+              <label for="leave-app-time" class="form-label"><i class="bi bi-clock"></i> Requested Departure Time</label>
+              <input type="time" id="leave-app-time" class="form-control">
+            </div>
+            <div class="mb-4">
+              <label for="leave-app-reason" class="form-label"><i class="bi bi-chat-left-text"></i> Reason</label>
+              <textarea id="leave-app-reason" class="form-control" rows="3" placeholder="Please provide a reason for your leave..." required></textarea>
+            </div>
+            <button class="btn leave-submit w-100" onclick="submitLeaveApplication()"><i class="bi bi-send-fill"></i> Submit Application</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-pane fade p-3 fit-pane" id="nav-personal" role="tabpanel" aria-labelledby="nav-personal-tab">
+        <h4 class="mb-3">Your Attendance Log</h4>
+        <div id="personal-toolbar"></div>
+        <div id="personal-records-container" class="list-group">
+          <div class="list-group-item text-center">Click "Personal Records" to load your data.</div>
+        </div>
+        <div id="personal-pager" class="mt-2"></div>
+      </div>
+      <div class="tab-pane fade p-3 fit-pane" id="nav-admin" role="tabpanel" aria-labelledby="nav-admin-tab">
+        <h4 class="mb-3">Employee Records</h4>
+        <div id="admin-toolbar"></div>
+        <div class="table-responsive">
+          <table class="table table-striped table-hover" id="admin-table">
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Employee ID</th>
+                <th>Name</th>
+                <th>In Time</th>
+                <th>Out Time</th>
+                <th>In Latitude</th>
+                <th>In Longitude</th>
+                <th>Out Latitude</th>
+                <th>Out Longitude</th>
+                <th>In Image</th>
+                <th>Out Image</th>
+                <th>In Location</th>
+                <th>Out Location</th>
+                <th>In Geofence Status</th>
+                <th>Out Geofence Status</th>
+                <th>Day Status</th>
+                <th>Overtime Permit</th>
+                <th>Leave Approved</th>
+                <th>Total Hours</th>
+                <th>Overtime Hours</th>
+              </tr>
+            </thead>
+            <tbody id="admin-records-table"></tbody>
+          </table>
+        </div>
+        <div id="admin-pager" class="mt-2"></div>
+      </div>
+
+      <div class="tab-pane fade p-3 fit-pane" id="nav-reg" role="tabpanel" aria-labelledby="nav-reg-tab">
+        <h4 class="mb-3">Regularisation</h4>
+        <div id="reg-toolbar"></div>
+        <div class="table-responsive">
+          <table class="table table-striped table-hover" id="reg-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Employee</th>
+                <th>Type</th>
+                <th>In</th>
+                <th>Out</th>
+                <th>Reason</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="reg-records-table"></tbody>
+          </table>
+        </div>
+        <div id="reg-pager" class="mt-2"></div>
+      </div>
+
+      <div class="tab-pane fade p-3 fit-pane" id="nav-activity" role="tabpanel" aria-labelledby="nav-activity-tab">
+        <h4 class="mb-3">Activity Log</h4>
+        <div id="act-toolbar"></div>
+        <div class="table-responsive">
+          <table class="table table-striped table-hover" id="act-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>User</th>
+                <th>Role</th>
+                <th>Category</th>
+                <th>Action</th>
+                <th>Details</th>
+                <th>Target</th>
+                <th>Result</th>
+              </tr>
+            </thead>
+            <tbody id="act-records-table"></tbody>
+          </table>
+        </div>
+        <div id="act-pager" class="mt-2"></div>
+      </div>
+
+      <div class="tab-pane fade p-3 fit-pane" id="nav-overtime" role="tabpanel" aria-labelledby="nav-overtime-tab">
+        <h4 class="mb-3">Overtime</h4>
+        <div id="ot-toolbar"></div>
+        <div class="table-responsive">
+          <table class="table table-striped table-hover" id="ot-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Employee ID</th>
+                <th>Name</th>
+                <th>In</th>
+                <th>Out</th>
+                <th>Morning OT</th>
+                <th>Evening OT</th>
+                <th>Total OT</th>
+                <th>Paid OT</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="ot-records-table"></tbody>
+          </table>
+        </div>
+        <div id="ot-pager" class="mt-2"></div>
+      </div>
+
+      <div class="tab-pane fade p-3 fit-pane" id="nav-leave-approval" role="tabpanel" aria-labelledby="nav-leave-approval-tab">
+        <h4 class="mb-3">Pending Leave Approvals</h4>
+        <div id="pending-toolbar"></div>
+        <div class="table-responsive">
+          <table class="table table-striped table-hover" id="pending-table">
+            <thead>
+              <tr>
+                <th>Employee Name</th>
+                <th>From Date</th>
+                <th>To Date</th>
+                <th>Leave Type</th>
+                <th>Reason</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="leave-approval-table"></tbody>
+          </table>
+        </div>
+        <div id="pending-pager" class="mt-2"></div>
+      </div>
+
+      <div class="tab-pane fade p-3 fit-pane" id="nav-leave" role="tabpanel" aria-labelledby="nav-leave-tab">
+        <h4 class="mb-3">Employees on Leave</h4>
+        <div id="onleave-toolbar"></div>
+        <div class="table-responsive">
+          <table class="table table-striped table-hover" id="onleave-table">
+            <thead>
+              <tr>
+                <th>Employee ID</th>
+                <th>Employee Name</th>
+                <th>Leave Status</th>
+                <th>Date</th>
+              </tr>
+            </thead>
+            <tbody id="leave-records-table"></tbody>
+          </table>
+        </div>
+        <div id="onleave-pager" class="mt-2"></div>
+      </div>
+      <div class="tab-pane fade p-3 fit-pane" id="nav-salary" role="tabpanel" aria-labelledby="nav-salary-tab">
+        <h4 class="mb-3">Salary Details</h4>
+        <div class="filter-head salary-head">
+          <div class="grid-title">Salary Details</div>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="salary-main-toggle" aria-expanded="true" onclick="toggleSalaryFilters()"><i class="bi bi-funnel"></i> <span>Hide filters</span></button>
+        </div>
+        <div class="mb-3 d-flex gap-2 salary-controls">
+          <input type="date" id="salary-start-date" class="form-control" placeholder="Start Date" required aria-label="Start Date">
+          <input type="date" id="salary-end-date" class="form-control" placeholder="End Date" required aria-label="End Date">
+          <select id="salary-employee" class="form-select" onchange="loadSalaryDetails()" aria-label="Select Employee">
+            <option value="">Select Employee</option>
+          </select>
+          <button class="btn btn-primary" onclick="loadSalaryDetails()">Load Employee</button>
+          <button class="btn btn-primary" onclick="loadAllSalaryDetails()">Load All Employees</button>
+        </div>
+        <div id="salary-details-container" class="card p-3">
+          <div class="text-center">Select a date range and an employee to view salary details.</div>
+        </div>
+        <div id="all-salary-details-container" class="mt-3 d-none">
+          <div id="salary-toolbar"></div>
+          <div class="table-responsive">
+          <table class="table table-striped table-hover" id="salary-table">
+            <thead>
+              <tr>
+                <th scope="col">Employee Name</th>
+                <th scope="col">Total No. of Days</th>
+                <th scope="col">No. of Sundays</th>
+                <th scope="col">Present Days</th>
+                <th scope="col">Absent Days</th>
+                <th scope="col">Holidays</th>
+                <th scope="col">Planned Working Hours</th>
+                <th scope="col">Actual Working Hours</th>
+                <th scope="col">Overtime</th>
+                <th scope="col">OT Amount</th>
+                <th scope="col">Monthly Salary</th>
+                <th scope="col">Penalty</th>
+                <th scope="col">Advance</th>
+                <th scope="col">Payable</th>
+              </tr>
+            </thead>
+            <tbody id="all-salary-details-table"></tbody>
+          </table>
+          </div>
+          <div id="salary-pager" class="mt-2"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="modal fade" id="cameraModal" tabindex="-1" aria-labelledby="cameraModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="cameraModalLabel">Capture Attendance</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" onclick="stopCamera()" aria-label="Close"></button>
+        </div>
+        <div class="modal-body text-center">
+          <div id="camera-view" class="py-4"><i class="bi bi-camera-video fs-1 text-primary"></i><p id="camera-wait-text" class="mt-3 mb-3 text-muted">Waiting for the camera window&hellip;</p>
+            <button type="button" class="btn btn-outline-primary btn-sm" onclick="pickPhotoFromDevice()"><i class="bi bi-folder2-open"></i> Can't use the camera? Take / choose a photo</button>
+            <input type="file" id="photo-file" accept="image/*" capture="user" class="d-none" onchange="onPhotoFilePicked(this)">
+          </div>
+          <div id="image-preview-view" class="d-none"><img id="photo-preview" src="#" alt="Capture Preview" class="img-fluid rounded"/></div>
+        </div>
+        <div class="modal-footer justify-content-center">
+          <button type="button" class="btn btn-secondary" id="remove-btn" onclick="retakePhoto()" aria-label="Retake"><i class="bi bi-arrow-counterclockwise"></i> Retake</button>
+          <button type="button" class="btn btn-success" id="submit-punch-btn" onclick="submitPunch()" aria-label="Submit"><i class="bi bi-check-lg"></i> Submit</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="geo-alert-modal" tabindex="-1" aria-labelledby="geoAlertModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header bg-warning">
+          <h5 class="modal-title" id="geoAlertModalLabel"><i class="bi bi-exclamation-triangle-fill"></i> Location Alert</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body fs-5 text-center" id="geo-alert-message"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" aria-label="Close">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+ 
+  <!-- Dashboard detail popup -->
+  <div class="modal fade" id="dashModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-md-down">
+      <div class="modal-content">
+        <div class="modal-header">
+          <div>
+            <h5 class="modal-title" id="dm-title">Details</h5>
+            <div class="small text-muted" id="dm-sub"></div>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="dm-tools">
+          <div class="input-group input-group-sm dm-search">
+            <span class="input-group-text"><i class="bi bi-search"></i></span>
+            <input type="search" id="dm-q" class="form-control" placeholder="Search in these rows..." oninput="dashModalRender()">
+          </div>
+          <span class="small text-muted" id="dm-count"></span>
+          <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" onclick="dashModalCsv()"><i class="bi bi-download"></i> CSV</button>
+        </div>
+        <div class="modal-body p-0">
+          <div id="dm-chips" class="dm-chips"></div>
+          <div class="table-responsive">
+            <table class="table table-striped table-hover table-sm mb-0" id="dm-table"><thead></thead><tbody></tbody></table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Employee Modal -->
+  <div class="modal fade" id="empModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="emp-modal-title">Add employee</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <input type="hidden" id="emp-mode" value="add">
+          <div class="row g-2 mb-2">
+            <div class="col-6">
+              <label class="form-label small mb-1">Employee ID</label>
+              <input type="text" id="emp-id" class="form-control" maxlength="20" autocomplete="off">
+            </div>
+            <div class="col-6">
+              <label class="form-label small mb-1">Role</label>
+              <select id="emp-role" class="form-select"><option>Employee</option><option>Admin</option></select>
+            </div>
+          </div>
+          <div class="mb-2">
+            <label class="form-label small mb-1">Full name</label>
+            <input type="text" id="emp-name" class="form-control" autocomplete="off">
+          </div>
+          <div class="row g-2 mb-2">
+            <div class="col-md-6">
+              <label class="form-label small mb-1">Email <span class="text-muted">(optional)</span></label>
+              <input type="email" id="emp-email" class="form-control" autocomplete="off">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small mb-1" id="emp-pass-label">Password</label>
+              <div class="input-group">
+                <input type="password" id="emp-pass" class="form-control" autocomplete="new-password">
+                <button class="btn btn-outline-secondary" type="button" id="emp-pass-eye" onclick="toggleEmpPass()" aria-label="Show or hide password" title="Show / hide password"><i class="bi bi-eye"></i></button>
+              </div>
+            </div>
+          </div>
+          <div class="emp-loc-box">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <div class="small fw-semibold"><i class="bi bi-geo-alt-fill text-primary"></i> Punch locations <span class="text-muted fw-normal">(needed to punch)</span></div>
+              <button type="button" class="btn btn-sm btn-outline-primary py-0" onclick="addEmpLocRow()"><i class="bi bi-plus-lg"></i> Add</button>
+            </div>
+            <div id="emp-loc-rows"></div>
+            <div class="small text-muted mt-1">Tip: stand at the location and press <i class="bi bi-crosshair"></i> to fill latitude / longitude from this device.</div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+          <button type="button" class="btn btn-primary" onclick="saveEmployee()"><i class="bi bi-check-lg"></i> Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Remove Employee Modal (needs the tick box) -->
+  <div class="modal fade" id="empDelModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header bg-danger text-white">
+          <h5 class="modal-title"><i class="bi bi-exclamation-triangle-fill"></i> Remove employee</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-2">You are about to remove <b id="emp-del-name"></b> <span class="text-muted" id="emp-del-id"></span>.</p>
+          <ul class="small text-muted mb-3">
+            <li>Their login is deleted, so they can no longer sign in or punch.</li>
+            <li>Their punch locations are deleted.</li>
+            <li>Their past attendance, leave and salary records are <b>kept</b>.</li>
+            <li>This cannot be undone from the app.</li>
+          </ul>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="emp-del-check" onchange="document.getElementById('emp-del-btn').disabled = !this.checked">
+            <label class="form-check-label" for="emp-del-check">I have read the above and I want to permanently remove this employee.</label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-danger" id="emp-del-btn" onclick="confirmDeleteEmployee()" disabled><i class="bi bi-trash"></i> Remove</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Regularisation Modal -->
+  <div class="modal fade" id="regModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">Attendance Regularisation</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3 d-none" id="reg-employee-wrap">
+            <label class="form-label small mb-1">Employee</label>
+            <select id="reg-employee" class="form-select"><option value="">Select Employee</option></select>
+          </div>
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <label class="form-label small mb-1">Date</label>
+              <input type="date" id="reg-date" class="form-control">
+            </div>
+            <div class="col-6">
+              <label class="form-label small mb-1">What is missing?</label>
+              <select id="reg-type" class="form-select" onchange="regTypeChanged()">
+                <option>Full Day</option>
+                <option>Morning (Punch In)</option>
+                <option>Evening (Punch Out)</option>
+              </select>
+            </div>
+          </div>
+          <div class="row g-2 mb-3">
+            <div class="col-6" id="reg-in-wrap">
+              <label class="form-label small mb-1">In time</label>
+              <input type="time" id="reg-in" class="form-control">
+            </div>
+            <div class="col-6" id="reg-out-wrap">
+              <label class="form-label small mb-1">Out time</label>
+              <input type="time" id="reg-out" class="form-control">
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small mb-1">Reason</label>
+            <textarea id="reg-reason" class="form-control" rows="2" placeholder="e.g. Forgot to punch in / phone battery dead"></textarea>
+          </div>
+          <div class="form-check d-none" id="reg-now-wrap">
+            <input class="form-check-input" type="checkbox" id="reg-now">
+            <label class="form-check-label" for="reg-now">Approve immediately (employee asked in person)</label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+          <button type="button" class="btn btn-primary" onclick="submitRegularisation()">Submit</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Overtime Management Modal -->
+  <div class="modal fade" id="leaveOvertimeModal" tabindex="-1" aria-labelledby="leaveOvertimeModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="leaveOvertimeModalLabel">Overtime Management</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <h6>Overtime Request</h6>
+          <div class="mb-3" id="overtime-employee-container">
+            <div id="overtime-employee-text" class="form-text d-none"></div>
+            <input type="hidden" id="overtime-employee-id">
+            <!-- MODIFIED: Added onchange event for admin -->
+            <select id="overtime-employee" class="form-select d-none" aria-label="Select Employee for Overtime" onchange="fetchOvertimeDetailsForAdmin()">
+              <option value="">Select Employee</option>
+            </select>
+          </div>
+          <div class="mb-3">
+            <!-- MODIFIED: Added onchange event for admin -->
+            <input type="date" id="overtime-date" class="form-control" placeholder="Overtime Date" aria-label="Overtime Date" onchange="fetchOvertimeDetailsForAdmin()">
+          </div>
+          <div class="mb-3 d-flex gap-2">
+            <input type="time" id="overtime-from-time" class="form-control" placeholder="From Time (HH:MM)" aria-label="Overtime From Time">
+            <input type="time" id="overtime-to-time" class="form-control" placeholder="To Time (HH:MM)" aria-label="Overtime To Time">
+          </div>
+          <div id="overtime-summary" class="alert alert-info small py-2 d-none" role="status"></div>
+          <div class="mb-3 d-none" id="overtime-approved-container">
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" id="overtime-morning-approved" aria-label="Morning Overtime Approved">
+              <label class="form-check-label" for="overtime-morning-approved">Morning OT Approved <span id="overtime-morning-info" class="text-muted small"></span></label>
+            </div>
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" id="overtime-evening-approved" aria-label="Evening Overtime Approved">
+              <label class="form-check-label" for="overtime-evening-approved">Evening OT Approved <span id="overtime-evening-info" class="text-muted small"></span></label>
+            </div>
+          </div>
+          <button class="btn btn-primary" id="overtime-submit-btn" onclick="submitOvertime()" aria-label="Submit Overtime">Submit Overtime</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bootstrap JS and Popper.js -->
+  <script src="https://cdn.jsdelivr.net/npm/@popperjs/core@2.11.6/dist/umd/popper.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.min.js"></script>
+</body>
+</html>
