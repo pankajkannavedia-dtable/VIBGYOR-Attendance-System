@@ -190,7 +190,9 @@ function formatMins(totalMins) {
 }
 
 function doGet(e) {
-  return HtmlService.createTemplateFromFile("Index")
+  const page = HtmlService.createTemplateFromFile("Index");
+  page.fromPortal = !!(e && e.parameter && e.parameter.sso); // opened from the Control Center: no login screen
+  return page
     .evaluate()
     .setTitle("Attendance System")
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
@@ -238,32 +240,6 @@ function getTodaysLastAction(employeeId) {
     return null; // Let the client handle the error
   }
 }
-/**
- * Authentication
- */
-function login(employeeId, password) {
-  try {
-    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Employees");
-    const data = sheet.getDataRange().getValues();
-    for (let i = 1; i < data.length; i++) {
-      if (data[i][0] == employeeId && data[i][2] == password) {
-        logActivity_(String(data[i][0]), "Account", "Login", "Logged in");
-        return {
-          status: "success",
-          employeeId: data[i][0],
-          name: data[i][1],
-          role: data[i][3]
-        };
-      }
-    }
-    logActivity_("", "Account", "Login failed", "Wrong ID or password for ID '" + String(employeeId).substring(0, 40) + "'", { result: "Failed", actorName: String(employeeId).substring(0, 40) });
-    return { status: "error", message: "Invalid Employee ID or Password." };
-  } catch (e) {
-    Logger.log(`login error: ${e.message}`);
-    return { status: "error", message: `Server error: ${e.message}` };
-  }
-}
-
 function punchInOut(data) {
   try {
     const { employeeId, name, action, latitude, longitude, imageBase64 } = data;

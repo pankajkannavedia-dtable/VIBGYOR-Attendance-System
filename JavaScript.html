@@ -131,11 +131,20 @@ document.addEventListener('DOMContentLoaded', function() {
 document.addEventListener("DOMContentLoaded", function() {
   const saved = remGet();
   if (saved) { document.getElementById("employeeId").value = saved; document.getElementById("lg-remember").checked = true; }
-  const loggedInUser = sessionStorage.getItem("attendanceUser");
-  if (loggedInUser) {
-    AppState.user = JSON.parse(loggedInUser);
-    showMainApp();
-  }
+  google.script.url.getLocation(function(loc) {
+    const sso = loc.parameter && loc.parameter.sso;
+    if (sso) {                                   // opened from the Control Center
+      sessionStorage.removeItem("attendanceUser");
+      showLoader("Signing you in...");
+      google.script.run.withSuccessHandler(onLoginSuccess).withFailureHandler(onLoginFailure).ssoLogin(sso);
+      return;
+    }
+    const loggedInUser = sessionStorage.getItem("attendanceUser");
+    if (loggedInUser) {
+      AppState.user = JSON.parse(loggedInUser);
+      showMainApp();
+    }
+  });
 });
 
 function showLoader(text) {
@@ -195,13 +204,21 @@ function onLoginSuccess(user) {
     sessionStorage.setItem("attendanceUser", JSON.stringify(user));
     showMainApp();
   } else { 
-    showLoginError(user.message); 
+    showSignInError(user.message); 
   }
 }
 
 function onLoginFailure(error) { 
   hideLoader(); 
-  showLoginError(error.message); 
+  showSignInError(error.message); 
+}
+
+// Opened from the Control Center there is no login form, so the reason is shown on its own.
+function showSignInError(message) {
+  if (!document.body.classList.contains("from-portal")) { showLoginError(message); return; }
+  const box = document.getElementById("portal-error");
+  box.innerText = message;
+  box.classList.remove("d-none");
 }
 
 function handleLogout() {
@@ -260,7 +277,6 @@ function showMainApp() {
     document.getElementById("nav-overtime-tab").classList.remove("d-none");
     document.getElementById("nav-activity-tab").classList.remove("d-none");
     document.getElementById("nav-dash-tab").classList.remove("d-none");
-    document.getElementById("nav-emp-tab").classList.remove("d-none");
     document.querySelectorAll("#nav-tab .nav-group.admin-only").forEach(function(g) { g.classList.remove("d-none"); });
   } 
   
@@ -1399,12 +1415,6 @@ function loadEmployeesAdmin() {
 
 function empFind(id) { return empData.filter(function(e) { return e.employeeId === id; })[0]; }
 
-function toggleEmpPass() {
-  const inp = document.getElementById('emp-pass'), ic = document.querySelector('#emp-pass-eye i');
-  const show = inp.type === 'password';
-  inp.type = show ? 'text' : 'password';
-  ic.className = show ? 'bi bi-eye-slash' : 'bi bi-eye';
-}
 
 function addEmpLocRow(l) {
   l = l || { name: '', lat: '', lon: '' };
@@ -1438,10 +1448,6 @@ function openEmployeeModal(id) {
   document.getElementById('emp-name').value = e ? e.name : '';
   document.getElementById('emp-role').value = e && e.role === 'Admin' ? 'Admin' : 'Employee';
   document.getElementById('emp-email').value = e ? e.email : '';
-  const pw = document.getElementById('emp-pass');
-  pw.value = e ? e.password : '';
-  pw.type = 'password';
-  document.querySelector('#emp-pass-eye i').className = 'bi bi-eye';
   document.getElementById('emp-loc-rows').innerHTML = '';
   if (e && e.locations.length) e.locations.forEach(addEmpLocRow); else addEmpLocRow();
   bootstrap.Modal.getOrCreateInstance(document.getElementById('empModal')).show();
@@ -1457,11 +1463,9 @@ function saveEmployee() {
     name: document.getElementById('emp-name').value.trim(),
     role: document.getElementById('emp-role').value,
     email: document.getElementById('emp-email').value.trim(),
-    password: document.getElementById('emp-pass').value,
     locations: locs
   };
   if (!d.employeeId || !d.name) { alert('Employee ID and name are required.'); return; }
-  if (!d.password) { alert('Please set a password.'); return; }
   showLoader('Saving...');
   google.script.run.withSuccessHandler(function(resp) {
     hideLoader();
