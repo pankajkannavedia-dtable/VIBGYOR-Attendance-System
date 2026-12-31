@@ -688,8 +688,51 @@ function createGrid(cfg) {
   return g;
 }
 
+function skBar(i) { return '<span class="sk" style="width:' + (55 + (i * 17) % 45) + '%"></span>'; }
+function skBars(n) { let h = ''; for (let i = 0; i < n; i++) h += skBar(i + 1); return h; }
+
+/* placeholder rows inside a table (or list) while its data loads */
+function gridLoading(id) {
+  const g = Grids[id];
+  g.loading = true;
+  const body = document.getElementById(g.cfg.bodyEl);
+  const table = body.closest('table');
+  let html = '';
+  for (let r = 0; r < 6; r++) {
+    if (table) {
+      html += '<tr>';
+      for (let c = 0; c < table.querySelectorAll('thead th').length; c++) html += '<td>' + skBar(r + c) + '</td>';
+      html += '</tr>';
+    } else {
+      html += '<div class="list-group-item mb-2 shadow-sm">' + skBar(r) + skBar(r + 2) + '</div>';
+    }
+  }
+  body.innerHTML = html;
+  document.getElementById(g.cfg.pagerEl).innerHTML = '';
+}
+
+/* loading failed: put back what was there before */
+function gridStop(id) {
+  Grids[id].loading = false;
+  gridApply(Grids[id]);
+}
+
+function dashLoading() {
+  let tiles = '';
+  for (let i = 0; i < 8; i++) tiles += '<div class="kpi kpi-static">' + skBars(3) + '</div>';
+  document.getElementById('dash-kpis').innerHTML = tiles;
+  document.querySelectorAll('#nav-dash .chart-box').forEach(function(b) { b.classList.add('sk-on'); });
+  ['lb-ot', 'lb-ontime', 'lb-late', 'lb-reg', 'lb-leave', 'lb-hours'].forEach(function(id) { document.getElementById(id).innerHTML = skBars(5); });
+  gridLoading('dash');
+}
+
+function dashLoadingDone() {
+  document.querySelectorAll('#nav-dash .chart-box').forEach(function(b) { b.classList.remove('sk-on'); });
+}
+
 function gridSetData(id, data) {
   const g = Grids[id];
+  g.loading = false;
   g.data = data || [];
   g.page = 1;
   (g.cfg.selects || []).forEach(function(s, i) {
@@ -705,6 +748,7 @@ function gridSetData(id, data) {
 }
 
 function gridApply(g) {
+  if (g.loading) return;
   const cfg = g.cfg;
   const q = g.q.trim().toLowerCase();
   let rows = g.data.filter(function(r) {
@@ -1089,16 +1133,15 @@ function ensureGrids() {
 // --- RECORDS VIEW ---
 function loadPersonalRecords() {
   ensureGrids();
-  showLoader("Loading your records...");
+  gridLoading('personal');
   google.script.run.withSuccessHandler(renderPersonalRecords).withFailureHandler(function(error) {
-    hideLoader();
+    gridStop('personal');
     console.error("loadPersonalRecords error: " + error.message);
     document.getElementById('personal-records-container').innerHTML = '<div class="list-group-item text-center text-danger">Error loading records: ' + error.message + '</div>';
   }).getPersonalRecords(AppState.user.employeeId);
 }
 
 function renderPersonalRecords(records) {
-  hideLoader();
   ensureGrids();
   (records || []).forEach(function(r) {
     const d = r.timestamp ? new Date(r.timestamp) : null; // server sends UTC-midnight ISO
@@ -1150,7 +1193,7 @@ function loadAdminRecords() {
     ed.value = ymd(n);
     sd.dataset.init = '1';
   }
-  showLoader("Loading employee records...");
+  gridLoading('admin');
   const filters = {
     employeeId: document.getElementById('admin-employee-filter').value,
     startDate: document.getElementById('admin-start-date').value,
@@ -1158,7 +1201,7 @@ function loadAdminRecords() {
     employeeFilter: ''
   };
   google.script.run.withSuccessHandler(renderAdminRecords).withFailureHandler(function(error) {
-    hideLoader();
+    gridStop('admin');
     console.error("loadAdminRecords error: " + error.message);
     document.getElementById('admin-records-table').innerHTML = '<tr><td colspan="20" class="text-center text-danger">Error: ' + error.message + '</td></tr>';
   }).getAllEmployeeRecords(filters);
@@ -1166,7 +1209,6 @@ function loadAdminRecords() {
 }
 
 function renderAdminRecords(records) {
-  hideLoader();
   ensureGrids();
   (records || []).forEach(function(r) {
     const t = Date.parse(String(r.timestamp).replace(', ', ' '));
@@ -1220,13 +1262,12 @@ function loadOvertimeRecords() {
     ed.value = ymd(n);
     sd.dataset.init = '1';
   }
-  showLoader("Loading overtime...");
+  gridLoading('ot');
   google.script.run.withSuccessHandler(function(records) {
-    hideLoader();
     otLoaded = true;
     gridSetData('ot', records || []);
   }).withFailureHandler(function(error) {
-    hideLoader();
+    gridStop('ot');
     alert("Could not load overtime: " + error.message);
   }).getOvertimeRecords({ startDate: sd.value, endDate: ed.value });
 }
@@ -1284,13 +1325,18 @@ function loadDashboard(force) {
   } else if (!force && sd.dataset.loaded === sd.value + '|' + ed.value + '|' + Array.from(dashSel).sort().join(',')) {
     return; // same range already on screen
   }
-  showLoader('Building dashboard...');
+  dashLoading();
   google.script.run.withSuccessHandler(function(d) {
-    hideLoader();
+    dashLoadingDone();
     sd.dataset.loaded = sd.value + '|' + ed.value + '|' + Array.from(dashSel).sort().join(',');
     renderDashboard(d);
   }).withFailureHandler(function(error) {
-    hideLoader();
+    dashLoadingDone();
+    if (dashData) renderDashboard(dashData);
+    else {
+      ['dash-kpis', 'lb-ot', 'lb-ontime', 'lb-late', 'lb-reg', 'lb-leave', 'lb-hours'].forEach(function(id) { document.getElementById(id).innerHTML = ''; });
+      gridStop('dash');
+    }
     alert('Could not load the dashboard: ' + error.message);
   }).getDashboardData(AppState.user.employeeId, { startDate: sd.value, endDate: ed.value, employeeIds: Array.from(dashSel) });
 }
@@ -1402,13 +1448,12 @@ var empData = [];
 function loadEmployeesAdmin() {
   if (AppState.user.role !== 'Admin') return;
   ensureGrids();
-  showLoader('Loading employees...');
+  gridLoading('emp');
   google.script.run.withSuccessHandler(function(rows) {
-    hideLoader();
     empData = rows || [];
     gridSetData('emp', empData);
   }).withFailureHandler(function(error) {
-    hideLoader();
+    gridStop('emp');
     alert('Could not load employees: ' + error.message);
   }).adminGetEmployees(AppState.user.employeeId);
 }
@@ -1784,12 +1829,11 @@ function loadActivityLog() {
     ed.value = ymd(n);
     sd.dataset.init = '1';
   }
-  showLoader("Loading activity log...");
+  gridLoading('act');
   google.script.run.withSuccessHandler(function(rows) {
-    hideLoader();
     gridSetData('act', rows || []);
   }).withFailureHandler(function(error) {
-    hideLoader();
+    gridStop('act');
     alert("Could not load activity log: " + error.message);
   }).getActivityLog(AppState.user.employeeId, { startDate: sd.value, endDate: ed.value });
 }
@@ -1797,12 +1841,11 @@ function loadActivityLog() {
 // --- REGULARISATION ---
 function loadRegularisations() {
   ensureGrids();
-  showLoader("Loading regularisation requests...");
+  gridLoading('reg');
   google.script.run.withSuccessHandler(function(rows) {
-    hideLoader();
     gridSetData('reg', rows || []);
   }).withFailureHandler(function(error) {
-    hideLoader();
+    gridStop('reg');
     alert("Could not load requests: " + error.message);
   }).getRegularisations(AppState.user.employeeId);
 }
@@ -2043,15 +2086,14 @@ function loadEmployeesOnLeave() {
   if (!sd.value && !ed.value) { sd.value = ed.value = ymd(new Date()); } // default: today
   if (sd.value && !ed.value) ed.value = sd.value;
   if (!sd.value && ed.value) sd.value = ed.value;
-  showLoader("Loading leave records...");
+  gridLoading('onleave');
   google.script.run.withSuccessHandler(renderLeaveRecords).withFailureHandler(function(error) {
-    hideLoader();
+    gridStop('onleave');
     alert("Could not load leave records: " + error.message);
   }).getEmployeesOnLeave(sd.value, ed.value);
 }
 
 function renderLeaveRecords(records) {
-  hideLoader();
   ensureGrids();
   gridSetData('onleave', records || []);
 }
@@ -2110,9 +2152,10 @@ function loadSalaryDetails() {
     return;
   }
   showSalaryView('single');
-  showLoader("Loading salary details...");
+  let tiles = '';
+  for (let i = 0; i < 12; i++) tiles += '<div class="sal-tile">' + skBars(2) + '</div>';
+  document.getElementById('salary-details-container').innerHTML = skBar(1) + '<div class="sal-grid">' + tiles + '</div>';
   google.script.run.withSuccessHandler(renderSalaryDetails).withFailureHandler(function(error) {
-    hideLoader();
     console.error("loadSalaryDetails error: " + error.message);
     document.getElementById('salary-details-container').innerHTML = '<div class="text-center text-danger">Error: ' + error.message + '</div>';
   }).getSalaryDetails(employeeId, startDate, endDate);
@@ -2120,7 +2163,6 @@ function loadSalaryDetails() {
 }
 
 function renderSalaryDetails(response) {
-  hideLoader();
   const container = document.getElementById('salary-details-container');
   const data = JSON.parse(response);
   if (data.message) {
@@ -2154,9 +2196,9 @@ function loadAllSalaryDetails() {
     return;
   }
   showSalaryView('all');
-  showLoader("Loading all salary details...");
+  gridLoading('salary');
   google.script.run.withSuccessHandler(renderAllSalaryDetails).withFailureHandler(function(error) {
-    hideLoader();
+    gridStop('salary');
     console.error("loadAllSalaryDetails error: " + error.message);
     alert('Could not load salary details: ' + error.message);
   }).getAllSalaryDetails(startDate, endDate);
@@ -2164,7 +2206,6 @@ function loadAllSalaryDetails() {
 }
 
 function renderAllSalaryDetails(response) {
-  hideLoader();
   ensureGrids();
   const data = JSON.parse(response);
   if (data.message) { gridSetData('salary', []); return; }
@@ -2262,16 +2303,15 @@ function submitLeaveApplication() {
 function loadPendingLeaveRequests() {
   if (AppState.user.role !== "Admin") return;
   ensureGrids();
-  showLoader("Loading pending requests...");
+  gridLoading('pending');
   google.script.run.withSuccessHandler(renderPendingRequests).withFailureHandler(function(error) {
-    hideLoader();
+    gridStop('pending');
     console.error("loadPendingLeaveRequests error: " + error.message);
     document.getElementById('leave-approval-table').innerHTML = '<tr><td colspan="6" class="text-center text-danger">Error: ' + error.message + '</td></tr>';
   }).getPendingLeaveRequests();
 }
 
 function renderPendingRequests(requests) {
-  hideLoader();
   ensureGrids();
   (requests || []).forEach(function(r) { r.from = mdyToYmd(r.fromDate) || ''; r.toYmd = mdyToYmd(r.toDate) || ''; });
   gridSetData('pending', requests || []);
