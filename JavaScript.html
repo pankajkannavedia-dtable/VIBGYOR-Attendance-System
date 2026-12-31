@@ -425,14 +425,14 @@ function showGeofenceAlert(message) {
 }
 
 // --- CAMERA FLOW (camera page hosted on GitHub Pages, opened in a popup) ---
-// Repo: https://github.com/pankajkannavedia-dtable/kothari-camera-bridge
-const CAMERA_URL = 'https://pankajkannavedia-dtable.github.io/kothari-camera-bridge/';
+// Repo: https://github.com/pankajkannavedia-dtable/vibgyor-camera-access
+const CAMERA_URL = 'https://pankajkannavedia-dtable.github.io/vibgyor-camera-access/';
 const CAMERA_ORIGIN = 'https://pankajkannavedia-dtable.github.io';
 var camWatch = null;
 
 function openCameraPopup(url) {
   let w = null;
-  try { w = window.open(url || 'about:blank', 'kothariCamera', 'width=520,height=720,left=120,top=60'); } catch (e) { w = null; }
+  try { w = window.open(url || 'about:blank', 'vibgyorCamera', 'width=520,height=720,left=120,top=60'); } catch (e) { w = null; }
   if (!w) { return false; }
   AppState.camWin = w;
   if (!url) {
@@ -518,9 +518,9 @@ function onPhotoFilePicked(input) {
 // photo arrives from the camera page
 window.addEventListener('message', function(e) {
   if (e.origin !== CAMERA_ORIGIN || !e.data || typeof e.data !== 'object') return;
-  if (e.data.type === 'kothari-camera-photo' && typeof e.data.dataUrl === 'string' && e.data.dataUrl.indexOf('data:image/jpeg;base64,') === 0) {
+  if (e.data.type === 'vibgyor-camera-photo' && typeof e.data.dataUrl === 'string' && e.data.dataUrl.indexOf('data:image/jpeg;base64,') === 0) {
     acceptPhoto(e.data.dataUrl);
-  } else if (e.data.type === 'kothari-camera-cancel') {
+  } else if (e.data.type === 'vibgyor-camera-cancel') {
     closeCameraPopup();
     setCameraWaiting('Photo cancelled.', true);
   }
